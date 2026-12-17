@@ -132,9 +132,13 @@ async def main():
     await B.store.set_guild_setting(1, "language", "fr")
     assert B.i18n.language_for(B.store, 1) == "fr"
     french_poll = B.poll_embed(e)
-    assert "Cliquez sur **Voter**" in french_poll.description
+    assert "Classez les options par ordre de préférence" in french_poll.description
     assert "Wikipédia" in french_poll.fields[1].value
     assert B.poll_view(e).children[0].item.label == "Voter"
+    veto_election = await B.store.create(
+        guild_id=1, channel_id=10, creator_id=99, title="Veto", rule_key="veto",
+        ballot_kind="veto", candidates=ch[:2], options={})
+    assert B.PickOneView(veto_election).select.placeholder == "Choisissez une option à écarter…"
     assert all(spec.wikipedia_url.startswith("https://en.wikipedia.org/wiki/")
                for spec in v.RULES.values())
 
@@ -145,6 +149,10 @@ async def main():
     learn_embed = i.response.send_message.call_args.kwargs["embed"]
     assert "élimine" in learn_embed.description
     assert "https://en.wikipedia.org/wiki/Instant-runoff_voting" in learn_embed.fields[-1].value
+    i = fake_interaction(1)
+    await B.results.callback(i, y.id, compare=True)
+    comparison = i.followup.send.call_args.kwargs["embeds"][1]
+    assert comparison.description == "Aucun bulletin à comparer."
     i = fake_interaction(1)
     await B.rules.callback(i)
     rules_embed = i.response.send_message.call_args.kwargs["embed"]
@@ -189,7 +197,7 @@ async def main():
     private.ballots = {"10003": ch[0]}
     i = fake_interaction(99)
     await B.ballots.callback(i, private.id, identified=True)
-    assert "configurée comme publique" in last_text(i)
+    assert "autorisée à la création" in last_text(i)
     i = fake_interaction(99)
     await B.ballots.callback(i, private.id)
     anonymous_publication = last_text(i)

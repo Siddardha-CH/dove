@@ -21,9 +21,9 @@ from store import Election, Store
 
 log = logging.getLogger("ballotbot")
 
-COLOR = 0x5865F2
-GOLD = 0xF1C40F
-GREY = 0x95A5A6
+COLOR = 0x23395B
+GOLD = 0xB08D57
+GREY = 0x697586
 
 store = Store(os.environ.get("BALLOTBOT_DB", "elections.json"))
 
@@ -47,28 +47,27 @@ def _instructions(e: Election) -> str:
     spec = v.RULES[e.rule_key]
     k = e.ballot_kind
     if k == "single":
-        return _t(e.guild_id, "Press **Vote** and pick the one candidate you support.")
+        return _t(e.guild_id, "Select one candidate to support.")
     if k == "veto":
-        return _t(e.guild_id, "Press **Vote** and pick the one candidate you want to **veto**.")
+        return _t(e.guild_id, "Select one candidate to veto.")
     if k == "approval":
-        return _t(e.guild_id, "Press **Vote** and select **every** candidate you approve of.")
+        return _t(e.guild_id, "Select every candidate you approve.")
     if k == "grades":
-        return _t(e.guild_id, "Press **Vote** and give each candidate a grade from **0** (worst) to "
-                   "**{max_grade}** (best).", max_grade=e.options.get("max_grade", 10))
+        return _t(e.guild_id, "Give each candidate a grade from **0** (lowest) to "
+                   "**{max_grade}** (highest).", max_grade=e.options.get("max_grade", 10))
     # ranking
     extra = ""
     if spec.strict_only:
-        extra = _t(e.guild_id, " This rule needs a **complete, strict** ranking (use `>` only).")
+        extra = _t(e.guild_id, " This method requires a **complete, strict** ranking (use `>` only).")
     else:
-        extra = _t(e.guild_id, " Use `=` for ties and leave out candidates you don't care about: "
-                   "they're ranked below everyone you list.")
-    return (_t(e.guild_id, "Press **Vote** and rank candidates from best to worst, e.g. "
+        extra = _t(e.guild_id, " Use `=` for ties. Unlisted candidates rank below those you list.")
+    return (_t(e.guild_id, "Rank candidates from most to least preferred, e.g. "
                            "`2 > 1 = 3 > 4` (numbers or names).") + extra)
 
 
 def poll_embed(e: Election) -> discord.Embed:
     spec = v.RULES[e.rule_key]
-    em = discord.Embed(title=f"🗳️ {e.title}", color=COLOR if e.is_open else GREY,
+    em = discord.Embed(title=e.title, color=COLOR if e.is_open else GREY,
                        description=_instructions(e))
     em.add_field(name=_t(e.guild_id, "Candidates"),
                  value="\n".join(f"`{i}.` {c}" for i, c in enumerate(e.candidates, 1)), inline=False)
@@ -81,15 +80,15 @@ def poll_embed(e: Election) -> discord.Embed:
     em.add_field(name=_t(e.guild_id, "Voting rule"),
                  value=f"**{rule_line}**\n{_rule_blurb(spec, e.guild_id)}\n"
                        f"[{_t(e.guild_id, 'Wikipedia')}]({spec.wikipedia_url})", inline=False)
-    footer = _t(e.guild_id, "Election #{id} • {count} ballot(s) cast",
+    footer = _t(e.guild_id, "Poll #{id} • Ballots: {count}",
                 id=e.id, count=len(e.ballots))
     if e.closes_at and e.is_open:
         em.add_field(name=_t(e.guild_id, "Closes"), value=f"<t:{int(e.closes_at)}:R>", inline=True)
     disclosure = _t(
         e.guild_id,
-        " • Anonymous ballots may be released after tally; the creator can also release identified ballots."
+        " • Anonymous ballots may be released after tally; identified publication is also permitted."
         if e.public_ballots
-        else " • Anonymous ballots may be released after tally; voter identities remain private.")
+        else " • Anonymous ballots may be released after tally; voter IDs are not included.")
     em.set_footer(text=footer + disclosure)
     if e.status == "cancelled":
         em.description = "~~" + em.description + "~~\n**" + _t(e.guild_id, "This election was cancelled.") + "**"
@@ -105,9 +104,8 @@ def _rank_lines(outcome: v.Outcome, guild_id: int | None) -> str:
             vals = {outcome.scores.get(c) for c in level}
             if len(vals) == 1 and None not in vals:
                 score = f" — {vals.pop()}"
-        medal = "🏆 " if pos == 1 else ""
         tie = _t(guild_id, " *(tied)*") if len(level) > 1 else ""
-        lines.append(f"`{pos}.` {medal}{names}{tie}{score}")
+        lines.append(f"`{pos}.` {names}{tie}{score}")
         pos += len(level)
     return "\n".join(lines)
 
@@ -115,15 +113,15 @@ def _rank_lines(outcome: v.Outcome, guild_id: int | None) -> str:
 def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
     spec = v.RULES[e.rule_key]
     if outcome.error:
-        return discord.Embed(title=f"🗳️ {e.title}{_t(e.guild_id, ' — no result')}", color=GREY,
+        return discord.Embed(title=f"{e.title}{_t(e.guild_id, ' — no result')}", color=GREY,
                              description=outcome.error if i18n.language_for(store, e.guild_id) == "en"
                              else _t(e.guild_id, "Tally error: {error}", error=outcome.error))
     if len(outcome.winners) == 1:
-        head = _t(e.guild_id, "🏆 **{winner}** wins!", winner=outcome.winners[0])
+        head = _t(e.guild_id, "Result: **{winner}**", winner=outcome.winners[0])
     else:
-        head = _t(e.guild_id, "🤝 **Tie** between {winners}.",
+        head = _t(e.guild_id, "Tie between {winners}.",
                   winners=", ".join(f"**{w}**" for w in outcome.winners))
-    em = discord.Embed(title=f"🗳️ {e.title} — {_t(e.guild_id, 'results')}", description=head, color=GOLD)
+    em = discord.Embed(title=f"{e.title} — {_t(e.guild_id, 'Results')}", description=head, color=GOLD)
     em.add_field(name=_t(e.guild_id, "Full ranking"),
                  value=_rank_lines(outcome, e.guild_id)[:1024], inline=False)
     em.add_field(name=_t(e.guild_id, "Rule"), value=_rule_label(spec, e.guild_id), inline=True)
@@ -132,12 +130,12 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
                  value=_t(
                      e.guild_id,
                      "Anonymous ballots can be published with `/election ballots`. Identified publication is "
-                     "available only because this election was configured as public."
+                     "available if enabled at creation."
                      if e.public_ballots
                      else "Only anonymized ballots can be published with `/election ballots`."),
                  inline=False)
     if len(outcome.winners) > 1:
-        em.set_footer(text=_t(e.guild_id, "Whalrus reports all co-winners. Decide the tie however your group prefers."))
+        em.set_footer(text=_t(e.guild_id, "All tied winners are shown."))
     return em
 
 
@@ -154,12 +152,16 @@ def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
             continue
         key = " / ".join(o.winners) + (_t(e.guild_id, " (tie)") if len(o.winners) > 1 else "")
         by_winner.setdefault(key, []).append(label)
-    em = discord.Embed(title=_t(e.guild_id, "⚖️ {title} — same ballots, different rules",
+    em = discord.Embed(title=_t(e.guild_id, "Comparison of voting methods: {title}",
                                 title=e.title), color=COLOR)
     distinct = len([k for k in by_winner if not k.startswith("⚠️")])
-    em.description = (_t(e.guild_id, "All rules agree.") if distinct == 1
-                      else _t(e.guild_id, "**{count}** different outcomes depending on the rule used:",
-                              count=distinct))
+    if distinct == 0:
+        em.description = _t(e.guild_id, "No methods returned a result.")
+    elif distinct == 1:
+        em.description = _t(e.guild_id, "All methods produce the same result.")
+    else:
+        em.description = _t(e.guild_id, "**{count}** different outcomes across the methods:",
+                            count=distinct)
     for winner, rules in sorted(by_winner.items(), key=lambda kv: -len(kv[1])):
         em.add_field(name=f"{winner}  ({len(rules)})", value="\n".join(f"• {r}" for r in rules)[:1024],
                      inline=False)
@@ -225,9 +227,11 @@ class PickOneView(discord.ui.View):
     def __init__(self, e: Election):
         super().__init__(timeout=300)
         self.election_id = e.id
-        verb = _t(e.guild_id, "veto" if e.ballot_kind == "veto" else "vote for")
+        placeholder = _t(
+            e.guild_id,
+            "Select a candidate to veto…" if e.ballot_kind == "veto" else "Select a candidate to support…")
         self.select = discord.ui.Select(
-            placeholder=_t(e.guild_id, "Choose the candidate to {verb}…", verb=verb),
+            placeholder=placeholder,
             options=[discord.SelectOption(label=c[:100], value=str(i)) for i, c in enumerate(e.candidates)])
         self.select.callback = self.on_select
         self.add_item(self.select)
@@ -271,7 +275,7 @@ class RankingModal(discord.ui.Modal):
         self.election_id = e.id
         default = describe_plain_ranking(current) if current else ""
         self.field = discord.ui.TextInput(
-            label=_t(e.guild_id, "Best > … > worst (ties: =)")[:45],
+            label=_t(e.guild_id, "Preference order; = for ties")[:45],
             style=discord.TextStyle.paragraph,
             placeholder=_t(e.guild_id, "e.g.  2 > 1 = 3 > 4"), default=default,
             required=True, max_length=1500)
@@ -407,7 +411,7 @@ class CloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:c
                 ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         await close_election(interaction.client, e)
-        await interaction.followup.send(_t(e.guild_id, "Closed ✅"), ephemeral=True)
+        await interaction.followup.send(_t(e.guild_id, "Poll closed."), ephemeral=True)
 
 
 def poll_view(e: Election) -> discord.ui.View:
@@ -485,7 +489,7 @@ class BallotBot(commands.Bot):
 
 
 bot = BallotBot()
-election = app_commands.Group(name="election", description="Create and run elections / Créer et gérer des élections",
+election = app_commands.Group(name="election", description="Create polls and select voting methods / Créer des sondages et choisir une méthode",
                               guild_only=True)
 
 def _localized_rule_choices() -> list[app_commands.Choice[str]]:
@@ -496,7 +500,7 @@ def _localized_rule_choices() -> list[app_commands.Choice[str]]:
 RULE_CHOICES = _localized_rule_choices()
 
 
-@election.command(name="create", description="Start a new election / Démarrer une élection")
+@election.command(name="create", description="Create a poll / Créer un sondage")
 @app_commands.describe(
     title="What are people voting on? / Sujet du vote",
     candidates="Comma-separated options, e.g. Pizza, Sushi / Options séparées par des virgules",
@@ -553,7 +557,7 @@ async def _get(interaction: discord.Interaction, election_id: int) -> Election |
     return e
 
 
-@election.command(name="close", description="Close an election and reveal the result / Clore et afficher le résultat")
+@election.command(name="close", description="Close a poll and show its result / Clôturer le sondage et afficher le résultat")
 @app_commands.describe(election_id="The election number (shown in the poll footer) / Numéro indiqué dans le sondage")
 async def close(interaction: discord.Interaction, election_id: int):
     e = await _get(interaction, election_id)
@@ -572,7 +576,7 @@ async def close(interaction: discord.Interaction, election_id: int):
     await interaction.followup.send(embed=results_embed(e, outcome))
 
 
-@election.command(name="results", description="Show the result of a closed election / Voir le résultat")
+@election.command(name="results", description="Show the result of a closed poll / Afficher le résultat du sondage clos")
 @app_commands.describe(election_id="The election number / Numéro de l'élection",
                        compare="For ranked elections, compare other rules / Comparer les règles de classement")
 async def results(interaction: discord.Interaction, election_id: int, compare: bool = False):
@@ -590,7 +594,10 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
     outcome = await asyncio.to_thread(tally, e)
     embeds = [results_embed(e, outcome)]
     if compare:
-        if e.ballot_kind != "ranking":
+        if not e.ballots:
+            embeds.append(discord.Embed(
+                description=_t(e.guild_id, "There are no ballots to compare."), color=GREY))
+        elif e.ballot_kind != "ranking":
             embeds.append(discord.Embed(
                 description=_t(e.guild_id, "Comparison is only available for ranked elections, because those ballots "
                                            "contain enough information to run most rules."), color=GREY))
@@ -600,7 +607,7 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
     await interaction.followup.send(embeds=embeds)
 
 
-@election.command(name="cancel", description="Cancel an open election without counting / Annuler sans dépouiller")
+@election.command(name="cancel", description="Cancel an open poll without tallying / Annuler sans dépouiller")
 async def cancel(interaction: discord.Interaction, election_id: int):
     e = await _get(interaction, election_id)
     if not e:
@@ -630,7 +637,7 @@ async def list_(interaction: discord.Interaction):
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
-@election.command(name="rules", description="Explain every available voting rule / Lister les règles")
+@election.command(name="rules", description="List available voting methods / Lister les méthodes de vote")
 async def rules(interaction: discord.Interaction):
     em = discord.Embed(title=_t(interaction.guild_id, "Available voting rules"), color=COLOR,
                        description=_t(interaction.guild_id, "Ballot type is shown in brackets. Powered by the *whalrus* library."))
@@ -650,7 +657,7 @@ async def rules(interaction: discord.Interaction):
     await interaction.response.send_message(embed=em, ephemeral=True)
 
 
-@election.command(name="learn", description="Learn how a voting rule works / Découvrir une règle")
+@election.command(name="learn", description="Learn how a voting method works / Comprendre une méthode de vote")
 @app_commands.describe(rule="The rule to explain / Règle à expliquer")
 @app_commands.choices(rule=RULE_CHOICES)
 async def learn(interaction: discord.Interaction, rule: app_commands.Choice[str]):
@@ -779,7 +786,7 @@ bot.tree.add_command(election)
 @bot.tree.error
 async def on_tree_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     log.exception("command error", exc_info=error)
-    msg = _t(interaction.guild_id, "Something went wrong on my side. Please try again.")
+    msg = _t(interaction.guild_id, "An unexpected error occurred. Please try again.")
     if interaction.response.is_done():
         await interaction.followup.send(msg, ephemeral=True)
     else:
