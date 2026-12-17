@@ -1,0 +1,383 @@
+"""
+Pure voting logic: rule registry, ballot parsing, and evaluation on top of whalrus.
+No Discord code in here, so it can be tested on its own.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from fractions import Fraction
+from typing import Any, Callable
+
+import whalrus as w
+
+logging.getLogger().setLevel(logging.ERROR)  # whalrus warns about partial ballots
+
+ASC = w.Priority.ASCENDING  # deterministic (alphabetical) internal tie-breaks
+
+
+class BallotError(ValueError):
+    """Raised with a user-friendly message when a ballot can't be parsed."""
+
+
+# ----------------------------------------------------------------------------
+# Rule registry
+# ----------------------------------------------------------------------------
+# ballot kinds:
+#   single   -> pick exactly one candidate
+#   veto     -> pick exactly one candidate to veto
+#   ranking  -> ranking, e.g. "B > A = C > D"
+#   approval -> any subset of candidates
+#   grades   -> a grade between 0 and max_grade for each candidate
+@dataclass(frozen=True)
+class RuleSpec:
+    key: str
+    label: str
+    ballot: str
+    blurb: str
+    build: Callable[[list, set, dict], Any]  # (ballots, candidates, options) -> whalrus Rule
+    group: str = ""
+    needs: tuple[str, ...] = ()  # extra options this rule uses: "k", "points", "max_grade"
+    strict_only: bool = False  # True if ties inside a ballot are not supported
+
+
+def _simple(cls, **extra):
+    def f(ballots, cands, opt):
+        return cls(ballots, candidates=cands, tie_break=ASC, **extra)
+    return f
+
+
+_PLUR = lambda: w.RulePlurality(converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN))
+_VETO = lambda: w.RuleVeto(converter=w.ConverterBallotToVeto(priority=w.Priority.ABSTAIN))
+
+
+def _irv(ballots, cands, opt):
+    # A ballot whose top remaining choice is a tie (or that has run out of ranked
+    # candidates) is "exhausted" for that round instead of being broken arbitrarily.
+    return w.RuleIRV(ballots, candidates=cands, tie_break=ASC, base_rule=_PLUR())
+
+
+def _two_round(ballots, cands, opt):
+    return w.RuleTwoRound(ballots, candidates=cands, tie_break=ASC, rule1=_PLUR(), rule2=_PLUR())
+
+
+def _coombs(ballots, cands, opt):
+    return w.RuleCoombs(ballots, candidates=cands, tie_break=ASC, base_rule=_VETO())
+
+
+def _kim_roush(ballots, cands, opt):
+    return w.RuleKimRoush(ballots, candidates=cands, tie_break=ASC, base_rule=_VETO())
+
+
+def _kapproval(ballots, cands, opt):
+    return w.RuleKApproval(ballots, candidates=cands, tie_break=ASC, k=opt.get("k", 1))
+
+
+def _positional(ballots, cands, opt):
+    return w.RuleScorePositional(ballots, candidates=cands, tie_break=ASC,
+                                 points_scheme=opt["points"])
+
+
+def _range(ballots, cands, opt):
+    scale = w.ScaleRange(0, opt.get("max_grade", 10))
+    return w.RuleRangeVoting(ballots, candidates=cands, tie_break=ASC,
+                             converter=w.ConverterBallotToGrades(scale=scale))
+
+
+def _mj(ballots, cands, opt):
+    return w.RuleMajorityJudgment(ballots, candidates=cands, tie_break=ASC,
+                                  scale=w.ScaleRange(0, opt.get("max_grade", 10)))
+
+
+_SPECS = [
+    # --- one-choice rules
+    RuleSpec("plurality", "Plurality (First-Past-The-Post)", "single",
+             "Everyone picks one candidate. Most votes wins.", _simple(w.RulePlurality), "Simple"),
+    RuleSpec("veto", "Veto (Anti-plurality)", "veto",
+             "Everyone vetoes one candidate. Fewest vetoes wins.", _simple(w.RuleVeto), "Simple"),
+    RuleSpec("approval", "Approval voting", "approval",
+             "Approve as many candidates as you like. Most approvals wins.",
+             _simple(w.RuleApproval), "Simple"),
+    # --- graded
+    RuleSpec("range", "Range voting (Score voting)", "grades",
+             "Grade every candidate. Highest average grade wins.", _range, "Graded", ("max_grade",)),
+    RuleSpec("majority_judgment", "Majority Judgment", "grades",
+             "Grade every candidate. Highest median grade wins (ties broken by the "
+             "usual majority-gauge procedure).", _mj, "Graded", ("max_grade",)),
+    # --- scoring from rankings
+    RuleSpec("borda", "Borda count", "ranking",
+             "Points for each rank (last = 0 … first = n-1). Most points wins.",
+             _simple(w.RuleBorda), "Positional"),
+    RuleSpec("kapproval", "k-Approval", "ranking",
+             "Your top k choices each get a point. Most points wins.",
+             _kapproval, "Positional", ("k",), True),
+    RuleSpec("positional", "Positional scoring (custom points)", "ranking",
+             "You choose the points per rank, e.g. 5,3,1. Most points wins.",
+             _positional, "Positional", ("points",), True),
+    RuleSpec("bucklin_instant", "Bucklin (instant)", "ranking",
+             "Count 1st choices, then add 2nd choices, … until someone has a majority.",
+             _simple(w.RuleBucklinInstant), "Positional"),
+    RuleSpec("bucklin_rounds", "Bucklin (by rounds)", "ranking",
+             "Like Bucklin, but ranks candidates by the round in which they reach a majority.",
+             _simple(w.RuleBucklinByRounds), "Positional"),
+    # --- elimination
+    RuleSpec("irv", "Instant-Runoff (IRV / Alternative Vote)", "ranking",
+             "Repeatedly eliminate the candidate with the fewest first choices.",
+             _irv, "Elimination"),
+    RuleSpec("two_round", "Two-round system", "ranking",
+             "Plurality round, then a runoff between the top two.",
+             _two_round, "Elimination"),
+    RuleSpec("coombs", "Coombs", "ranking",
+             "Repeatedly eliminate the candidate ranked last by the most voters.",
+             _coombs, "Elimination"),
+    RuleSpec("baldwin", "Baldwin", "ranking",
+             "Repeatedly eliminate the candidate with the lowest Borda score.",
+             _simple(w.RuleBaldwin), "Elimination"),
+    RuleSpec("nanson", "Nanson", "ranking",
+             "Repeatedly eliminate candidates with below-average Borda score.",
+             _simple(w.RuleNanson),
+             "Elimination"),
+    RuleSpec("kim_roush", "Kim-Roush", "ranking",
+             "Repeatedly eliminate every candidate that is ranked last more often than average.",
+             _kim_roush, "Elimination"),
+    # --- Condorcet family
+    RuleSpec("condorcet", "Condorcet", "ranking",
+             "A candidate who beats every other one head-to-head wins "
+             "(if none exists, everybody is tied).", _simple(w.RuleCondorcet), "Condorcet"),
+    RuleSpec("copeland", "Copeland", "ranking",
+             "Score = head-to-head wins minus losses. Highest wins.",
+             _simple(w.RuleCopeland), "Condorcet"),
+    RuleSpec("maximin", "Maximin (Simpson-Kramer)", "ranking",
+             "Rank by each candidate's worst head-to-head result.",
+             _simple(w.RuleMaximin), "Condorcet"),
+    RuleSpec("schulze", "Schulze", "ranking",
+             "Strongest-path Condorcet method.", _simple(w.RuleSchulze), "Condorcet"),
+    RuleSpec("ranked_pairs", "Ranked Pairs (Tideman)", "ranking",
+             "Lock in the strongest head-to-head majorities that don't create a cycle.",
+             _simple(w.RuleRankedPairs), "Condorcet"),
+    RuleSpec("black", "Black", "ranking",
+             "Condorcet winner if one exists, otherwise Borda.", _simple(w.RuleBlack), "Condorcet"),
+    RuleSpec("dodgson", "Simplified Dodgson", "ranking",
+             "Approximates 'fewest swaps to become a Condorcet winner'.",
+             _simple(w.RuleSimplifiedDodgson), "Condorcet"),
+]
+
+RULES: dict[str, RuleSpec] = {s.key: s for s in _SPECS}
+
+# Rules that can all be run on the same ranked ballots (used by "compare")
+COMPARABLE_ON_RANKINGS = [s.key for s in _SPECS
+                          if s.ballot == "ranking" and not s.needs]
+
+
+# ----------------------------------------------------------------------------
+# Ballot parsing
+# ----------------------------------------------------------------------------
+def _resolve(token: str, candidates: list[str]) -> str:
+    """Turn '2', 'bob', 'Bob' into a candidate name."""
+    token = token.strip()
+    if not token:
+        raise BallotError("Empty candidate name.")
+    if token.isdigit():
+        i = int(token)
+        if 1 <= i <= len(candidates):
+            return candidates[i - 1]
+        raise BallotError(f"No candidate number **{i}** (valid: 1–{len(candidates)}).")
+    lowered = {c.lower(): c for c in candidates}
+    if token.lower() in lowered:
+        return lowered[token.lower()]
+    # unique prefix match
+    matches = [c for c in candidates if c.lower().startswith(token.lower())]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise BallotError(f"“{token}” is ambiguous: {', '.join(matches)}.")
+    raise BallotError(f"Unknown candidate “{token}”.")
+
+
+def parse_ranking(text: str, candidates: list[str], strict_only: bool = False) -> list[list[str]]:
+    """
+    'B > A = C > D'  ->  [['B'], ['A','C'], ['D']]   (a weak order, best first)
+    Candidates left out are considered ranked below everyone listed (tied).
+    Accepts numbers instead of names. Separator for ties: '=' or '~'.
+    """
+    text = text.strip()
+    if not text:
+        raise BallotError("Your ranking is empty.")
+    levels, seen = [], set()
+    for chunk in re.split(r"\s*>\s*", text):
+        group = []
+        for tok in re.split(r"\s*[=~]\s*", chunk):
+            c = _resolve(tok, candidates)
+            if c in seen:
+                raise BallotError(f"**{c}** appears twice in your ranking.")
+            seen.add(c)
+            group.append(c)
+        if strict_only and len(group) > 1:
+            raise BallotError("This rule needs a strict ranking: separate candidates with `>` only "
+                              "(no `=`).")
+        levels.append(group)
+    rest = [c for c in candidates if c not in seen]
+    if rest:
+        if strict_only:
+            raise BallotError("This rule needs a **complete** ranking. Missing: " + ", ".join(rest))
+        levels.append(rest)
+    return levels
+
+
+def parse_grades(text: str, candidates: list[str], max_grade: int) -> dict[str, int]:
+    """One 'name: grade' per line (or comma-separated). Every candidate must be graded."""
+    grades: dict[str, int] = {}
+    for part in re.split(r"[\n,;]+", text):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.match(r"^(.*?)\s*[:=]\s*(-?\d+)\s*$", part)
+        if not m:
+            raise BallotError(f"Couldn't read “{part}”. Use `name: grade`.")
+        c = _resolve(m.group(1), candidates)
+        g = int(m.group(2))
+        if not 0 <= g <= max_grade:
+            raise BallotError(f"Grade for **{c}** must be between 0 and {max_grade}.")
+        if c in grades:
+            raise BallotError(f"**{c}** is graded twice.")
+        grades[c] = g
+    missing = [c for c in candidates if c not in grades]
+    if missing:
+        raise BallotError("Please grade every candidate. Missing: " + ", ".join(missing))
+    return grades
+
+
+def parse_points(text: str, n_candidates: int) -> list[int]:
+    try:
+        pts = [int(x) for x in re.split(r"[\s,;]+", text.strip()) if x]
+    except ValueError:
+        raise BallotError("Points must be whole numbers like `5,3,1`.")
+    if not pts:
+        raise BallotError("Give at least one number, e.g. `5,3,1`.")
+    if len(pts) > n_candidates:
+        raise BallotError("More point values than candidates.")
+    if any(p < 0 for p in pts) or pts != sorted(pts, reverse=True):
+        raise BallotError("Points must be non-negative and non-increasing, e.g. `5,3,1`.")
+    return pts
+
+
+# ----------------------------------------------------------------------------
+# Storing ballots in a JSON-friendly form, and turning them into whalrus ballots
+# ----------------------------------------------------------------------------
+# stored form per kind:
+#   single/veto: "name"        ranking: [["A"],["B","C"]]
+#   approval:    ["A","B"]     grades:  {"A": 7, ...}
+def to_whalrus_ballot(kind: str, data: Any, candidates: list[str]):
+    cset = set(candidates)
+    if kind == "single":
+        return w.BallotPlurality(data, candidates=cset)
+    if kind == "veto":
+        return w.BallotVeto(data, candidates=cset)
+    if kind == "ranking":
+        return w.BallotOrder([set(level) for level in data], candidates=cset)
+    if kind == "approval":
+        return w.BallotLevels({c: (1 if c in data else 0) for c in candidates}, candidates=cset)
+    if kind == "grades":
+        return w.BallotLevels(dict(data), candidates=cset)
+    raise ValueError(kind)
+
+
+# ----------------------------------------------------------------------------
+# Evaluation
+# ----------------------------------------------------------------------------
+@dataclass
+class Outcome:
+    rule_key: str
+    winners: list[str]               # all co-winners (len > 1  => tie)
+    order: list[list[str]]           # weak order, best first
+    scores: dict[str, str] | None    # printable scores if the rule has numeric ones
+    tie_broken_to: str | None = None # deterministic tie-break winner (alphabetical)
+    error: str | None = None
+
+
+def _fmt_score(x) -> str:
+    if isinstance(x, Fraction):
+        return str(x.numerator) if x.denominator == 1 else f"{float(x):.3g}"
+    if isinstance(x, float):
+        return f"{x:.3g}"
+    return str(x)
+
+
+def _run(rule_key: str, builder, wballots: list, candidates: list[str]) -> Outcome:
+    try:
+        rule = builder(wballots, set(candidates))
+        order = [sorted(level) for level in rule.order_]
+        winners = sorted(rule.cowinners_)
+        scores = None
+        if rule_key != "majority_judgment":  # its "scores" are opaque tuples
+            try:
+                scores = {c: _fmt_score(x) for c, x in dict(rule.scores_).items()}
+            except Exception:
+                scores = None
+        tie_to = rule.winner_ if len(winners) > 1 else None
+        return Outcome(rule_key, winners, order, scores, tie_to)
+    except Exception as e:  # whalrus can raise on exotic cases; never crash the bot
+        return Outcome(rule_key, [], [], None, error=f"{type(e).__name__}: {e}")
+
+
+def evaluate(rule_key: str, kind: str, raw_ballots: list, candidates: list[str],
+             options: dict | None = None) -> Outcome:
+    spec = RULES[rule_key]
+    options = options or {}
+    if not raw_ballots:
+        return Outcome(rule_key, [], [], None, error="No ballots were cast.")
+    wballots = [to_whalrus_ballot(kind, b, candidates) for b in raw_ballots]
+    return _run(rule_key, lambda b, c: spec.build(b, c, options), wballots, candidates)
+
+
+# Extra rules that can be derived from *ranked* ballots in "compare" mode
+_DERIVED = {
+    "plurality": ("Plurality (top choice only)", lambda b, c: w.RulePlurality(
+        b, candidates=c, tie_break=ASC,
+        converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN))),
+    "veto": ("Veto (last choice only)", lambda b, c: w.RuleVeto(
+        b, candidates=c, tie_break=ASC,
+        converter=w.ConverterBallotToVeto(priority=w.Priority.ABSTAIN))),
+}
+
+
+def compare_rankings(raw_ballots: list, candidates: list[str]) -> dict[str, Outcome]:
+    """Run every option-free rule on the same ranked ballots. Returns {label: Outcome}."""
+    results: dict[str, Outcome] = {}
+    if not raw_ballots:
+        return results
+    wballots = [to_whalrus_ballot("ranking", b, candidates) for b in raw_ballots]
+    for key, (label, builder) in _DERIVED.items():
+        results[label] = _run(key, builder, wballots, candidates)
+    for key in COMPARABLE_ON_RANKINGS:
+        spec = RULES[key]
+        results[spec.label] = _run(key, lambda b, c, sp=spec: sp.build(b, c, {}), wballots, candidates)
+    return results
+
+
+# ----------------------------------------------------------------------------
+# Candidate list validation (used when creating an election)
+# ----------------------------------------------------------------------------
+FORBIDDEN_CHARS = set(">=~:;,")
+
+
+def parse_candidates(text: str) -> list[str]:
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    if not 2 <= len(names) <= 25:
+        raise BallotError("Give between 2 and 25 candidates, separated by commas.")
+    seen = set()
+    for n in names:
+        if len(n) > 60:
+            raise BallotError(f"“{n[:20]}…” is too long (max 60 characters).")
+        if n.isdigit():
+            raise BallotError(f"“{n}”: candidate names can't be purely numeric "
+                              "(numbers are used as shortcuts when voting).")
+        bad = FORBIDDEN_CHARS & set(n)
+        if bad:
+            raise BallotError(f"“{n}” contains a reserved character ({' '.join(sorted(bad))}). "
+                              "Candidates can't contain `> = ~ : ;`.")
+        if n.lower() in seen:
+            raise BallotError(f"Duplicate candidate: {n}.")
+        seen.add(n.lower())
+    return names
