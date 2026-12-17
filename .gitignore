@@ -1,3 +1,6 @@
 .env
 elections.json
 __pycache__/
+lib/
+bin/
+pyvenv.cfg
