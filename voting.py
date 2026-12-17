@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any, Callable
 
@@ -40,6 +40,9 @@ class RuleSpec:
     group: str = ""
     needs: tuple[str, ...] = ()  # extra options this rule uses: "k", "points", "max_grade"
     strict_only: bool = False  # True if ties inside a ballot are not supported
+    label_fr: str = ""
+    blurb_fr: str = ""
+    wikipedia_url: str = ""
 
 
 def _simple(cls, **extra):
@@ -163,7 +166,37 @@ _SPECS = [
              _simple(w.RuleSimplifiedDodgson), "Condorcet"),
 ]
 
-RULES: dict[str, RuleSpec] = {s.key: s for s in _SPECS}
+_RULE_LOCALIZATION = {
+    "plurality": ("Pluralité (uninominal majoritaire)", "Chacun choisit une option. Celle qui obtient le plus de voix gagne.", "https://en.wikipedia.org/wiki/First-past-the-post_voting"),
+    "veto": ("Vote par veto (anti-pluralité)", "Chacun oppose son veto à une option. Celle qui reçoit le moins de vetos gagne.", "https://en.wikipedia.org/wiki/Anti-plurality_voting"),
+    "approval": ("Vote par approbation", "Approuvez autant d'options que vous le souhaitez. Celle qui reçoit le plus d'approbations gagne.", "https://en.wikipedia.org/wiki/Approval_voting"),
+    "range": ("Vote par note (vote par plage)", "Notez chaque option. La meilleure moyenne l'emporte.", "https://en.wikipedia.org/wiki/Range_voting"),
+    "majority_judgment": ("Jugement majoritaire", "Notez chaque option. La meilleure médiane l'emporte, avec départage par la procédure du jugement majoritaire.", "https://en.wikipedia.org/wiki/Majority_judgment"),
+    "borda": ("Décompte de Borda", "Chaque rang rapporte des points (dernier = 0, premier = n−1). Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Borda_count"),
+    "kapproval": ("Vote par approbation k", "Chacune de vos k options préférées reçoit un point. Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Approval_voting"),
+    "positional": ("Décompte positionnel (barème personnalisé)", "Vous définissez les points de chaque rang, par exemple 5, 3, 1. Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Positional_voting"),
+    "bucklin_instant": ("Méthode de Bucklin (instantanée)", "On compte les premiers choix, puis les deuxièmes, et ainsi de suite jusqu'à obtenir une majorité.", "https://en.wikipedia.org/wiki/Bucklin_voting"),
+    "bucklin_rounds": ("Méthode de Bucklin (par tours)", "Comme Bucklin instantanée, mais les options sont classées selon le tour où elles atteignent la majorité.", "https://en.wikipedia.org/wiki/Bucklin_voting"),
+    "irv": ("Vote alternatif (élimination instantanée)", "On élimine à répétition l'option ayant le moins de premiers choix.", "https://en.wikipedia.org/wiki/Instant-runoff_voting"),
+    "two_round": ("Scrutin à deux tours", "Un premier tour à la pluralité, puis un second tour entre les deux options les mieux classées.", "https://en.wikipedia.org/wiki/Two-round_system"),
+    "coombs": ("Méthode de Coombs", "On élimine à répétition l'option classée dernière par le plus grand nombre de votants.", "https://en.wikipedia.org/wiki/Coombs%27_method"),
+    "baldwin": ("Méthode de Baldwin", "On élimine à répétition l'option ayant le plus faible score de Borda.", "https://en.wikipedia.org/wiki/Baldwin_method"),
+    "nanson": ("Méthode de Nanson", "On élimine à répétition les options dont le score de Borda est inférieur à la moyenne.", "https://en.wikipedia.org/wiki/Nanson%27s_method"),
+    "kim_roush": ("Méthode de Kim-Roush", "On élimine à répétition les options classées dernières plus souvent que la moyenne.", "https://en.wikipedia.org/wiki/Sequential_elimination_method"),
+    "condorcet": ("Méthode de Condorcet", "Gagne l'option qui bat chacune des autres en duel. En l'absence d'une telle option, elles sont ex æquo.", "https://en.wikipedia.org/wiki/Condorcet_method"),
+    "copeland": ("Méthode de Copeland", "Le score correspond aux duels gagnés moins les duels perdus. Le score le plus élevé gagne.", "https://en.wikipedia.org/wiki/Copeland%27s_method"),
+    "maximin": ("Maximin (Simpson-Kramer)", "Les options sont classées selon leur résultat le plus faible en duel.", "https://en.wikipedia.org/wiki/Condorcet_method"),
+    "schulze": ("Méthode de Schulze", "Méthode de Condorcet fondée sur les chemins les plus forts entre les options.", "https://en.wikipedia.org/wiki/Schulze_method"),
+    "ranked_pairs": ("Paires classées (Tideman)", "On valide les majorités en duel les plus fortes tant qu'elles ne créent pas de cycle.", "https://en.wikipedia.org/wiki/Ranked_pairs"),
+    "black": ("Méthode de Black", "Le gagnant de Condorcet l'emporte s'il existe ; sinon, le décompte de Borda est utilisé.", "https://en.wikipedia.org/wiki/Black%27s_method"),
+    "dodgson": ("Méthode de Dodgson simplifiée", "Approxime le nombre minimal d'échanges de rang nécessaires pour devenir gagnant de Condorcet.", "https://en.wikipedia.org/wiki/Dodgson%27s_method"),
+}
+RULES: dict[str, RuleSpec] = {
+    s.key: replace(s, label_fr=_RULE_LOCALIZATION[s.key][0],
+                    blurb_fr=_RULE_LOCALIZATION[s.key][1],
+                    wikipedia_url=_RULE_LOCALIZATION[s.key][2])
+    for s in _SPECS
+}
 
 # Rules that can all be run on the same ranked ballots (used by "compare")
 COMPARABLE_ON_RANKINGS = [s.key for s in _SPECS
