@@ -1,0 +1,13 @@
+services:
+  dove:
+    image: ghcr.io/b0gz1b/dove:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      BALLOTBOT_DB: /data/elections.json
+    volumes:
+      - dove-data:/data
+
+volumes:
+  dove-data:
