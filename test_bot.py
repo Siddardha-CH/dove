@@ -128,4 +128,76 @@ async def main():
         if z.closes_at and z.closes_at <= time.time(): await B.close_election(bot_mock, z)
     assert y.status == "closed"; print("auto-close OK")
 
+    # ---------- server language, learn command, and anonymous ballot release
+    await B.store.set_guild_setting(1, "language", "fr")
+    assert B.i18n.language_for(B.store, 1) == "fr"
+    french_poll = B.poll_embed(e)
+    assert "Cliquez sur **Voter**" in french_poll.description
+    assert "Wikipédia" in french_poll.fields[1].value
+    assert B.poll_view(e).children[0].item.label == "Voter"
+    assert all(spec.wikipedia_url.startswith("https://en.wikipedia.org/wiki/")
+               for spec in v.RULES.values())
+
+    i = fake_interaction(1)
+    await B.learn.callback(i, B.app_commands.Choice(name="Vote alternatif", value="irv"))
+    learn_embed = i.response.send_message.call_args.kwargs["embed"]
+    assert "élimine" in learn_embed.description
+    assert "https://en.wikipedia.org/wiki/Instant-runoff_voting" in learn_embed.fields[-1].value
+    i = fake_interaction(1)
+    await B.rules.callback(i)
+    rules_embed = i.response.send_message.call_args.kwargs["embed"]
+    assert len(rules_embed.fields) == len(v.RULES) == 23
+    assert all(spec.wikipedia_url in field.value for spec, field in zip(v.RULES.values(), rules_embed.fields))
+    embed_characters = (len(rules_embed.title) + len(rules_embed.description)
+                        + sum(len(field.name) + len(field.value) for field in rules_embed.fields))
+    assert embed_characters <= 6000
+
+    public = await B.store.create(guild_id=1, channel_id=10, creator_id=99, title="Public ballot release",
+                                  rule_key="plurality", ballot_kind="single", candidates=ch[:2],
+                                  options={}, public_ballots=True)
+    public.status = "closed"
+    public.ballots = {"10001": ch[0], "10002": ch[1]}
+    await B.store.save()
+    i = fake_interaction(42)
+    await B.ballots.callback(i, public.id)
+    assert "créateur" in last_text(i)
+
+    i = fake_interaction(99)
+    public.status = "open"
+    await B.ballots.callback(i, public.id)
+    assert "qu'après" in last_text(i)
+    public.status = "closed"
+    await B.store.save()
+    i = fake_interaction(99)
+    await B.ballots.callback(i, public.id, identified=True)
+    identified_publication = last_text(i)
+    assert "Bulletins publics" in identified_publication
+    assert "<@10001>" in identified_publication and "<@10002>" in identified_publication
+    mentions = i.response.send_message.call_args.kwargs["allowed_mentions"]
+    assert not mentions.everyone and not mentions.users and not mentions.roles and not mentions.replied_user
+    i = fake_interaction(99)
+    await B.ballots.callback(i, public.id)
+    public_anonymous = last_text(i)
+    assert ch[0] in public_anonymous and "<@10001>" not in public_anonymous
+
+    private = await B.store.create(guild_id=1, channel_id=10, creator_id=99, title="Private ballot",
+                                   rule_key="plurality", ballot_kind="single", candidates=ch[:2],
+                                   options={})
+    private.status = "closed"
+    private.ballots = {"10003": ch[0]}
+    i = fake_interaction(99)
+    await B.ballots.callback(i, private.id, identified=True)
+    assert "configurée comme publique" in last_text(i)
+    i = fake_interaction(99)
+    await B.ballots.callback(i, private.id)
+    anonymous_publication = last_text(i)
+    assert "Bulletins publics" in anonymous_publication
+    assert ch[0] in anonymous_publication and "<@10003>" not in anonymous_publication
+
+    reloaded = Store(B.store.path)
+    assert reloaded.guild_setting(1, "language") == "fr"
+    assert reloaded.get(public.id).public_ballots is True
+    assert reloaded.get(private.id).public_ballots is False
+    print("French localization, learn links, and anonymous/identified ballot release OK")
+
 asyncio.run(main())

@@ -22,6 +22,7 @@ class Election:
     options: dict = field(default_factory=dict)
     ballots: dict[str, object] = field(default_factory=dict)  # user_id (str) -> ballot data
     status: str = "open"            # open | closed | cancelled
+    public_ballots: bool = False
     message_id: int | None = None
     created_at: float = field(default_factory=time.time)
     closes_at: float | None = None
@@ -37,6 +38,7 @@ class Store:
         self._lock = asyncio.Lock()
         self.next_id = 1
         self.elections: dict[int, Election] = {}
+        self.guild_settings: dict[str, dict[str, object]] = {}
         self._load()
 
     def _load(self):
@@ -45,13 +47,14 @@ class Store:
         with open(self.path, encoding="utf-8") as f:
             raw = json.load(f)
         self.next_id = raw.get("next_id", 1)
+        self.guild_settings = raw.get("guild_settings", {})
         for d in raw.get("elections", {}).values():
             e = Election(**d)
             self.elections[e.id] = e
 
     async def save(self):
         async with self._lock:
-            payload = {"next_id": self.next_id,
+            payload = {"next_id": self.next_id, "guild_settings": self.guild_settings,
                        "elections": {str(i): asdict(e) for i, e in self.elections.items()}}
             directory = os.path.dirname(os.path.abspath(self.path))
             fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
@@ -78,3 +81,10 @@ class Store:
     def in_guild(self, guild_id: int) -> list[Election]:
         return sorted((e for e in self.elections.values() if e.guild_id == guild_id),
                       key=lambda e: e.id, reverse=True)
+
+    def guild_setting(self, guild_id: int, key: str, default=None):
+        return self.guild_settings.get(str(guild_id), {}).get(key, default)
+
+    async def set_guild_setting(self, guild_id: int, key: str, value):
+        self.guild_settings.setdefault(str(guild_id), {})[key] = value
+        await self.save()
