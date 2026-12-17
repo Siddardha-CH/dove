@@ -35,6 +35,20 @@ async def main():
     B.poll_view(e)                       # DynamicItems construct inside a View
     assert "1." in str(B.poll_embed(e).fields[0].value)
 
+    # A maximum-size valid candidate list must fit Discord's per-field limit.
+    long_candidates = [f"Option {i:02} " + "x" * (60 - len(f"Option {i:02} "))
+                       for i in range(25)]
+    long_election = await B.store.create(
+        guild_id=1, channel_id=10, creator_id=99, title="Long candidate names",
+        rule_key="plurality", ballot_kind="single", candidates=long_candidates, options={})
+    long_embed = B.poll_embed(long_election)
+    candidate_fields = [field for field in long_embed.fields
+                        if field.name in ("Candidates", "Candidates (continued)")]
+    assert len(candidate_fields) > 1
+    assert all(len(field.value) <= 1024 for field in candidate_fields)
+    assert [line.split("` ", 1)[1] for field in candidate_fields
+            for line in field.value.splitlines()] == long_candidates
+
     async def vote_ranking(uid, text):
         i = fake_interaction(uid)
         await B.VoteButton(e.id).callback(i)
@@ -131,6 +145,9 @@ async def main():
     # ---------- server language, learn command, and anonymous ballot release
     await B.store.set_guild_setting(1, "language", "fr")
     assert B.i18n.language_for(B.store, 1) == "fr"
+    french_long_embed = B.poll_embed(long_election)
+    assert [field.name for field in french_long_embed.fields
+            if field.name == "Options (suite)"]
     french_poll = B.poll_embed(e)
     assert "Classez les options par ordre de préférence" in french_poll.description
     assert "Wikipédia" in french_poll.fields[1].value

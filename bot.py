@@ -69,8 +69,19 @@ def poll_embed(e: Election) -> discord.Embed:
     spec = v.RULES[e.rule_key]
     em = discord.Embed(title=e.title, color=COLOR if e.is_open else GREY,
                        description=_instructions(e))
-    em.add_field(name=_t(e.guild_id, "Candidates"),
-                 value="\n".join(f"`{i}.` {c}" for i, c in enumerate(e.candidates, 1)), inline=False)
+    candidate_fields: list[list[str]] = []
+    current_field: list[str] = []
+    for i, candidate in enumerate(e.candidates, 1):
+        line = f"`{i}.` {candidate}"
+        if current_field and sum(map(len, current_field)) + len(current_field) + len(line) > 1024:
+            candidate_fields.append(current_field)
+            current_field = []
+        current_field.append(line)
+    if current_field:
+        candidate_fields.append(current_field)
+    for i, lines in enumerate(candidate_fields):
+        name = "Candidates" if i == 0 else "Candidates (continued)"
+        em.add_field(name=_t(e.guild_id, name), value="\n".join(lines), inline=False)
     rule_line = _rule_label(spec, e.guild_id)
     if e.rule_key == "kapproval":
         rule_line += f" (k = {e.options['k']})"
