@@ -5,6 +5,7 @@ import re
 
 _FR = {
     "Candidates": "Options",
+    "Candidates (continued)": "Options (suite)",
     "Voting rule": "Règle de vote",
     " (points: {points})": " (points : {points})",
     "Closes": "Clôture",
