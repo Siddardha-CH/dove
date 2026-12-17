@@ -139,6 +139,8 @@ async def main():
                for spec in v.RULES.values())
 
     i = fake_interaction(1)
+    assert B.bot.tree.get_command("election").get_command("learn") is not None
+    assert B.bot.tree.get_command("settings").get_command("language") is not None
     await B.learn.callback(i, B.app_commands.Choice(name="Vote alternatif", value="irv"))
     learn_embed = i.response.send_message.call_args.kwargs["embed"]
     assert "élimine" in learn_embed.description
