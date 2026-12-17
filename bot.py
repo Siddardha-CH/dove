@@ -451,11 +451,19 @@ class BallotBot(commands.Bot):
         self.add_dynamic_items(VoteButton, MyBallotButton, CloseButton)
         dev_guild = os.environ.get("DEV_GUILD_ID")  # instant command sync while developing
         if dev_guild:
-            guild = discord.Object(int(dev_guild))
+            try:
+                guild_id = int(dev_guild)
+            except ValueError as exc:
+                raise ValueError("DEV_GUILD_ID must be a numeric Discord server ID.") from exc
+            guild = discord.Object(guild_id)
             self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            log.info("Synced guild slash commands to %s: %s",
+                     guild_id, ", ".join(command.name for command in synced))
         else:
-            await self.tree.sync()
+            synced = await self.tree.sync()
+            log.info("Synced %d global slash-command groups; Discord may take time to propagate them.",
+                     len(synced))
         self.auto_close.start()
 
     async def on_ready(self):

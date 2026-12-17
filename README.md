@@ -13,6 +13,8 @@ Copyright © 2026 DOVE contributors ([project contributors]). DOVE est distribu�
 3. Exécutez `pip install -r requirements.txt`, copiez `.env.example` vers `.env`, renseignez `DISCORD_TOKEN`, puis lancez `python bot.py`.
    Définissez `DEV_GUILD_ID` pour synchroniser rapidement les commandes sur un serveur de développement.
 
+Si les commandes slash n'apparaissent pas, vérifiez que `.env` contient exactement `DEV_GUILD_ID=ID_NUMERIQUE_DU_SERVEUR`, redémarrez DOVE et regardez le journal de démarrage : il indique le serveur auquel les commandes ont été synchronisées. Le bot doit avoir été invité avec la portée `applications.commands`. `/settings language` n'est visible/utilisable qu'aux membres ayant **Gérer le serveur**. Sans `DEV_GUILD_ID`, Discord peut mettre du temps à propager les commandes globales.
+
 ### Commandes
 
 - `/settings language` définit l'anglais ou le français pour tout le serveur ; la permission **Gérer le serveur** est requise.
@@ -66,6 +68,8 @@ Copyright © 2026 DOVE contributors ([project contributors]). DOVE is distribute
    python bot.py
    ```
    Global slash commands can take a while to appear. Set `DEV_GUILD_ID` for instant sync on one server.
+
+If slash commands are missing, check that `.env` contains exactly `DEV_GUILD_ID=NUMERIC_SERVER_ID`, restart DOVE, and inspect its startup log, which reports the target server for command sync. The bot must have been invited with the `applications.commands` scope. `/settings language` is restricted to members with **Manage Server**. Without `DEV_GUILD_ID`, Discord may take time to propagate global commands.
 
 ## Commands
 - `/election create title candidates rule [k] [points] [max_grade] [duration_minutes]`
