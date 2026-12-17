@@ -3,7 +3,7 @@
 ## Français
 
 **Version :** 1.1 — **Date d'entrée en vigueur :** 17 décembre 2026  
-**Exploitant du bot :** [operator name/identity] — [postal address], [city and postcode] — [[contact email]](mailto:[contact email]) — [GitHub profile URL]
+**Exploitant du bot :** [nom/identité de l'exploitant] — [adresse postale complète] — [adresse e-mail de contact]
 
 Ces conditions encadrent l'utilisation de DOVE (« Discord Options & Voting Engine »), un bot Discord de création de sondages et de dépouillement. Elles s'appliquent avec les conditions de Discord, ses règles communautaires et les conditions applicables aux développeurs. En cas de conflit, les règles impératives applicables et les conditions de Discord prévalent.
 
@@ -33,7 +33,7 @@ L'utilisation de DOVE implique le traitement de données décrit dans la [Politi
 
 Dans les limites autorisées par la loi, l'exploitant n'est pas responsable des décisions prises par les organisateurs à partir des sondages, des contenus publiés par les utilisateurs, ni des interruptions imputables à Discord ou à l'hébergeur. Aucune disposition n'exclut une responsabilité qui ne peut légalement être exclue, ni les droits impératifs des consommateurs.
 
-Les présentes conditions sont régies par le droit français, sous réserve des règles impératives de protection des consommateurs et des règles de compétence applicables. Pour toute question ou réclamation : [operator name/identity], [postal address], [city and postcode], [[contact email]](mailto:[contact email]).
+Les présentes conditions sont régies par le droit français, sous réserve des règles impératives de protection des consommateurs et des règles de compétence applicables. Pour toute question ou réclamation : [nom de l'exploitant], [adresse postale complète], [adresse e-mail de contact].
 
 ### 6. Modifications
 
@@ -44,7 +44,7 @@ La version en vigueur doit être publiée à l'adresse communiquée aux utilisat
 ## English
 
 **Version:** 1.1 — **Effective date:** 17 December 2026  
-**Bot operator:** [operator name/identity] — [postal address], [city and postcode] — [[contact email]](mailto:[contact email]) — [GitHub profile URL]
+**Bot operator:** [operator name/identity] — [full postal address] — [contact email]
 
 These terms govern the use of DOVE (“Discord Options & Voting Engine”), a Discord bot for creating polls and counting votes. They apply together with Discord's Terms of Service, Community Guidelines, and applicable Developer Terms. Mandatory law and Discord's terms prevail in case of conflict.
 
@@ -74,7 +74,7 @@ Use of DOVE involves processing described in the [Privacy Policy](PRIVACY.md). T
 
 To the extent permitted by law, the operator is not responsible for organizer decisions based on polls, user-posted content, or interruptions caused by Discord or the hosting provider. Nothing excludes liability that cannot legally be excluded or mandatory consumer rights.
 
-These terms are governed by French law, subject to mandatory consumer-protection and jurisdiction rules. Contact: [operator name/identity], [postal address], [city and postcode], [[contact email]](mailto:[contact email]).
+These terms are governed by French law, subject to mandatory consumer-protection and jurisdiction rules. Contact: [operator name], [full postal address], [contact email].
 
 ### 6. Changes
 

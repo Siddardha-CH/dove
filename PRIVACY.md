@@ -3,8 +3,9 @@
 ## Français
 
 **Version :** 1.1 — **Date d'entrée en vigueur :** 17 décembre 2026  
-**Responsable(s) du traitement :** [operator name/identity] ([GitHub profile URL]), [postal address], [city and postcode], et, selon le déploiement, l'administrateur du serveur  
-**Contact pour les données personnelles :** [[contact email]](mailto:[contact email])
+**Responsable(s) du traitement :** [identité et adresse du ou des responsables du traitement, y compris l'administrateur du serveur si applicable]
+
+**Contact pour les données personnelles :** [adresse e-mail de contact]
 
 Cette politique est un modèle à compléter pour chaque déploiement de DOVE. Le rôle de responsable du traitement de l'exploitant et celui de l'administrateur du serveur dépendent de qui détermine effectivement les finalités et moyens du traitement. L'exploitant doit les établir avant la mise en service et publier les coordonnées réelles du ou des responsables.
 
@@ -39,7 +40,7 @@ Le bot ne supprime pas automatiquement les élections closes ou annulées : les 
 
 ### Droits des personnes
 
-Selon les conditions prévues par le RGPD, vous pouvez demander l'accès, la rectification, l'effacement, la limitation du traitement, vous opposer au traitement et, lorsque le droit s'applique, demander la portabilité. Vous pouvez également retirer un consentement lorsqu'un traitement est effectivement fondé sur celui-ci. Envoyez votre demande à **[[contact email]](mailto:[contact email])**, en précisant le serveur et l'élection concernés ; seules les informations nécessaires à la vérification de la demande vous seront demandées.
+Selon les conditions prévues par le RGPD, vous pouvez demander l'accès, la rectification, l'effacement, la limitation du traitement, vous opposer au traitement et, lorsque le droit s'applique, demander la portabilité. Vous pouvez également retirer un consentement lorsqu'un traitement est effectivement fondé sur celui-ci. Envoyez votre demande à **[adresse e-mail de contact]**, en précisant le serveur et l'élection concernés ; seules les informations nécessaires à la vérification de la demande vous seront demandées.
 
 Le bot n'offre pas actuellement de commande d'export ou d'effacement individuel. Le responsable doit traiter les demandes manuellement dans le fichier de données et vérifier les sauvegardes. Une demande d'effacement peut affecter le dépouillement ou les obligations de conservation ; toute limitation ou tout refus doit être justifié et expliqué. Vous pouvez introduire une réclamation auprès de la [CNIL](https://www.cnil.fr/fr/plaintes) si vous résidez en France, ou de l'autorité de contrôle compétente.
 
@@ -47,15 +48,16 @@ Le bot n'offre pas actuellement de commande d'export ou d'effacement individuel.
 
 Le bot ne cible pas les enfants. L'exploitant et l'administrateur doivent respecter les règles d'âge applicables à Discord et au traitement de données des mineurs, et ne pas créer de sondage portant sur des données de mineurs sans base juridique et information appropriées.
 
-Toute modification de cette politique doit être publiée et datée. Contact : **[operator name/identity]**, [postal address], [city and postcode], [[contact email]](mailto:[contact email]).
+Toute modification de cette politique doit être publiée et datée. Contact : **[identité du responsable]**, [adresse postale], [adresse e-mail de contact].
 
 ---
 
 ## English
 
 **Version:** 1.1 — **Effective date:** 17 December 2026  
-**Controller(s):** [operator name/identity] ([GitHub profile URL]), [postal address], [postal code and city to be completed], and, depending on deployment, the server administrator  
-**Privacy contact:** [[contact email]](mailto:[contact email])
+**Controller(s):** [identity and address of the controller(s), including the server administrator if applicable]
+
+**Privacy contact:** [contact email]
 
 This is a template to be completed for each DOVE deployment. Whether the operator and server administrator act as controllers depends on who actually determines the purposes and means of processing. The operator must establish the roles before deployment and publish the real controller contact details.
 
@@ -90,7 +92,7 @@ The bot does not automatically delete closed or cancelled elections: data remain
 
 ### Individual rights
 
-Subject to GDPR conditions, you may request access, rectification, erasure, restriction, object to processing, and, where applicable, data portability. You may withdraw consent where processing is actually based on consent. Contact **[[contact email]](mailto:[contact email])**, identifying the server and election; only information needed to verify the request will be requested.
+Subject to GDPR conditions, you may request access, rectification, erasure, restriction, object to processing, and, where applicable, data portability. You may withdraw consent where processing is actually based on consent. Contact **[contact email]**, identifying the server and election; only information needed to verify the request will be requested.
 
 The bot currently has no individual export or erasure command. The controller must handle requests manually in the data file and check backups. Erasure may affect a tally or legal retention requirements; any restriction or refusal must be justified and explained. You may complain to your local supervisory authority; people in France may contact the [CNIL](https://www.cnil.fr/fr/plaintes).
 
@@ -98,4 +100,4 @@ The bot currently has no individual export or erasure command. The controller mu
 
 The bot is not directed at children. The operator and server administrator must follow Discord's applicable age rules and laws governing minors' personal data, and must not create polls involving minors' data without an appropriate legal basis and notice.
 
-Changes to this policy must be published and dated. Contact: **[operator name/identity]**, [postal address], [city and postcode], [[contact email]](mailto:[contact email]).
+Changes to this policy must be published and dated. Contact: **[controller identity]**, [postal address], [contact email].
