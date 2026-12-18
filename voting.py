@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 import whalrus as w
@@ -50,8 +50,12 @@ def _simple(cls, **extra):
     return f
 
 
-_PLUR = lambda: w.RulePlurality(converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN))
-_VETO = lambda: w.RuleVeto(converter=w.ConverterBallotToVeto(priority=w.Priority.ABSTAIN))
+def _PLUR():
+    return w.RulePlurality(converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN))
+
+
+def _VETO():
+    return w.RuleVeto(converter=w.ConverterBallotToVeto(priority=w.Priority.ABSTAIN))
 
 
 def _irv(ballots, cands, opt):
