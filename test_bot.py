@@ -1,5 +1,6 @@
 """Drives the real UI classes with mock interactions (no network)."""
 import asyncio, os, tempfile, time
+from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -323,6 +324,7 @@ async def main():
     french_long_embed = B.poll_embed(long_election)
     assert [field.name for field in french_long_embed.fields
             if field.name == "Options (suite)"]
+    assert "départages internes" in french_long_embed.footer.text
     french_poll = B.poll_embed(e)
     assert "Classez les options par ordre de préférence" in french_poll.description
     assert "Wikipédia" in french_poll.fields[1].value
@@ -333,6 +335,35 @@ async def main():
     assert B.PickOneView(veto_election).select.placeholder == "Choisissez une option à écarter…"
     assert all(spec.wikipedia_url.startswith("https://en.wikipedia.org/wiki/")
                for spec in v.RULES.values())
+    assert "median Borda score" in v.RULES["bucklin_instant"].blurb
+    assert "score de Borda médian" in v.RULES["bucklin_instant"].blurb_fr
+    assert "exceeds 50%" in v.RULES["bucklin_rounds"].blurb
+    assert "dépasse 50 %" in v.RULES["bucklin_rounds"].blurb_fr
+    assert v._fmt_score(5000.5) == "5000.5"
+    assert v._fmt_score(Fraction(1, 3)) == "1/3"
+    for key, spec in v.RULES.items():
+        if spec.ballot == "single":
+            ballots = ["A"] * 3
+        elif spec.ballot == "veto":
+            ballots = ["C"] * 3
+        elif spec.ballot == "approval":
+            ballots = [["A"]] * 3
+        elif spec.ballot == "grades":
+            ballots = [{"A": 10, "B": 5, "C": 0}] * 3
+        else:
+            ballots = [[["A"], ["B"], ["C"]]] * 3
+        outcome = v.evaluate(
+            key, spec.ballot, ballots, ["A", "B", "C"],
+            {"k": 2, "points": [3, 2, 1], "max_grade": 10})
+        expected = ["A", "B"] if key in ("veto", "kapproval") else ["A"]
+        assert outcome.error is None and outcome.winners == expected, (key, outcome)
+    try:
+        v.parse_ranking("1 ~ 2 > 3", ch[:3], strict_only=True)
+    except v.BallotError as err:
+        assert "no `=` or `~`" in str(err)
+        assert "ni `=` ni `~`" in B.i18n.ballot_error(err, "fr")
+    else:
+        raise AssertionError("Strict rankings must reject both supported tie markers.")
 
     i = fake_interaction(1)
     assert B.bot.tree.get_command("election").get_command("learn") is not None
