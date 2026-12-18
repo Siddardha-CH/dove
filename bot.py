@@ -108,7 +108,11 @@ def poll_embed(e: Election) -> discord.Embed:
         " • Anonymous ballots may be released after tally; identified publication is also permitted."
         if e.public_ballots
         else " • Anonymous ballots may be released after tally; voter IDs are not included.")
-    em.set_footer(text=footer + disclosure)
+    tie_policy = _t(
+        e.guild_id,
+        " • Internal tie-breaks use ascending option-name order; a ballot tied at a counted first or last rank "
+        "abstains from that count.")
+    em.set_footer(text=footer + disclosure + tie_policy)
     if e.status == "cancelled":
         em.description = "~~" + em.description + "~~\n**" + _t(e.guild_id, "This election was cancelled.") + "**"
     return em
