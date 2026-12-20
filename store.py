@@ -18,6 +18,7 @@ class OptionSubmission:
     user_id: str
     reviewed_by: str | None = None
     review_status: str | None = None  # "approved" or "rejected"
+    message_id: int | None = None
 
 
 @dataclass
@@ -34,6 +35,7 @@ class Election:
     option_descriptions: dict[str, str] = field(default_factory=dict)
     option_submitters: dict[str, str] = field(default_factory=dict)  # accepted option -> user ID
     pending_options: list[OptionSubmission] = field(default_factory=list)
+    option_submissions: list[OptionSubmission] = field(default_factory=list)
     next_option_submission_id: int = 1
     candidate_users: dict[str, str] = field(default_factory=dict)  # legacy nominee name -> user ID
     ballots: dict[str, object] = field(default_factory=dict)  # user_id (str) -> ballot data
@@ -44,6 +46,7 @@ class Election:
     closes_at: float | None = None
     proposal_message_ids: list[int] = field(default_factory=list)
     dummy: bool = False  # allow multiple votes from the same user (testing)
+    procurations: dict[str, str] = field(default_factory=dict)  # voter -> proxy
 
     @property
     def is_open(self) -> bool:
@@ -67,10 +70,21 @@ class Store:
         self.next_id = raw.get("next_id", 1)
         self.guild_settings = raw.get("guild_settings", {})
         for d in raw.get("elections", {}).values():
-            if "pending_options" in d:
-                d["pending_options"] = [
-                    OptionSubmission(**submission) for submission in d["pending_options"]
-                ]
+            submissions = [
+                OptionSubmission(**submission)
+                for submission in d.get("option_submissions", [])
+            ]
+            by_id = {submission.id: submission for submission in submissions}
+            pending = []
+            for submission in d.get("pending_options", []):
+                item = by_id.get(submission["id"])
+                if item is None:
+                    item = OptionSubmission(**submission)
+                    submissions.append(item)
+                    by_id[item.id] = item
+                pending.append(item)
+            d["pending_options"] = pending
+            d["option_submissions"] = submissions
             e = Election(**d)
             self.elections[e.id] = e
 

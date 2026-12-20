@@ -13,6 +13,16 @@ import voting as v
 from store import Store
 
 
+proposal_message = MagicMock()
+proposal_message.id = 500
+proposal_message.embeds = [MagicMock()]
+proposal_message.edit = AsyncMock()
+proposal_message.delete = AsyncMock()
+proposal_channel = MagicMock()
+proposal_channel.send = AsyncMock(return_value=proposal_message)
+proposal_channel.fetch_message = AsyncMock(return_value=proposal_message)
+
+
 def fake_interaction(uid, guild=1):
     i = MagicMock()
     i.user = SimpleNamespace(id=uid, display_name=f"Candidate {uid}")
@@ -20,6 +30,7 @@ def fake_interaction(uid, guild=1):
     i.channel_id = 10
     i.permissions = SimpleNamespace(manage_guild=False)
     i.client = MagicMock()
+    i.client.get_channel.return_value = proposal_channel
     i.response.send_message = AsyncMock()
     i.response.edit_message = AsyncMock()
     i.response.send_modal = AsyncMock()
@@ -157,7 +168,9 @@ async def main():
 
     i = fake_interaction(1)
     await B.review_options.callback(i, options_election.id)
-    assert "Manage Server" in last_text(i)
+    public_review = last_text(i)
+    assert "Community garden" in public_review and "A member" in public_review
+    assert "<@201>" not in public_review
     i = fake_interaction(99)
     await B.review_options.callback(i, options_election.id)
     pending_text = last_text(i)
@@ -270,6 +283,7 @@ async def main():
     i = fake_interaction(99)
     msg = MagicMock()
     msg.edit = AsyncMock()
+    msg.delete = AsyncMock()
     chan = MagicMock()
     chan.fetch_message = AsyncMock(return_value=msg)
     i.client.get_channel.return_value = chan
@@ -671,6 +685,7 @@ async def main():
     manager = fake_interaction(99)
     combined_message = MagicMock()
     combined_message.edit = AsyncMock()
+    combined_message.delete = AsyncMock()
     combined_channel = MagicMock()
     combined_channel.fetch_message = AsyncMock(return_value=combined_message)
     manager.client.get_channel.return_value = combined_channel
