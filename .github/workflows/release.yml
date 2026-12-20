@@ -26,6 +26,8 @@ jobs:
   docker:
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: write
       packages: write
@@ -48,6 +50,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: .
           push: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
@@ -76,6 +79,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Pull and restart DOVE
+        env:
+          DOVE_IMAGE: ghcr.io/${{ github.repository }}@${{ needs.docker.outputs.image_digest }}
         run: |
           install -m 0644 compose.yaml /opt/appdata/compose/compose.yaml
           cd /opt/appdata/compose
