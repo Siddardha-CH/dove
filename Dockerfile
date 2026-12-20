@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && mkdir -p /data \
     && chown 10001:10001 /data
 
-COPY --chown=10001:10001 bot.py i18n.py store.py voting.py ./
+COPY --chown=10001:10001 bot.py i18n.py services.py store.py voting.py ./
 USER 10001:10001
 
 ENV BALLOTBOT_DB=/data/elections.json
