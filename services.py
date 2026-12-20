@@ -3,9 +3,25 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 
 import voting as v
 from store import Election, Store
+
+
+def _parse_start_at(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        start_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise v.BallotError("Start time must be an ISO 8601 date-time with a timezone.") from exc
+    if start_at.tzinfo is None or start_at.utcoffset() is None:
+        raise v.BallotError("Start time must include a timezone, such as +00:00.")
+    timestamp = start_at.timestamp()
+    if timestamp <= time.time():
+        raise v.BallotError("Start time must be in the future.")
+    return timestamp
 
 
 def build_rule_options(
@@ -46,8 +62,16 @@ async def create_election(
     duration_minutes: int | None = None,
     public_ballots: bool = False,
     dummy: bool = False,
+    start_at: str | None = None,
+    manual_start: bool = False,
 ) -> Election:
     spec = v.RULES[rule_key]
+    scheduled_start = _parse_start_at(start_at)
+    if open_submissions and (scheduled_start is not None or manual_start):
+        raise v.BallotError("Start scheduling is only available when option submissions are closed.")
+    if manual_start and scheduled_start is not None:
+        raise v.BallotError("Choose either a scheduled start time or manual start.")
+
     if open_submissions:
         names = v.parse_candidates(candidates) if candidates else []
         options = {
@@ -61,6 +85,8 @@ async def create_election(
             raise v.BallotError("Provide candidates or enable open submissions.")
         names = v.parse_candidates(candidates)
         options = build_rule_options(spec, len(names), k, points, max_grade)
+        if manual_start or scheduled_start is not None:
+            options["duration_minutes"] = duration_minutes
 
     return await election_store.create(
         guild_id=guild_id,
@@ -73,10 +99,51 @@ async def create_election(
         options=options,
         public_ballots=public_ballots,
         dummy=dummy,
-        status="submitting" if open_submissions else "open",
+        status=(
+            "submitting"
+            if open_submissions
+            else "scheduled"
+            if scheduled_start is not None
+            else "draft"
+            if manual_start
+            else "open"
+        ),
         closes_at=(
             time.time() + duration_minutes * 60
             if duration_minutes and not open_submissions
+            and scheduled_start is None and not manual_start
             else None
         ),
+        starts_at=scheduled_start,
     )
+
+
+def start_election(election: Election, *, now: float | None = None) -> None:
+    if election.status in ("submitting", "nominating"):
+        if election.pending_options:
+            raise v.BallotError("Review or reject all pending options before starting the vote.")
+        duration = election.options.get("duration_minutes")
+        options = build_rule_options(
+            v.RULES[election.rule_key],
+            len(election.candidates),
+            election.options.get("pending_k"),
+            election.options.get("pending_points"),
+            election.options.get("pending_max_grade", 10),
+        )
+    elif election.status in ("draft", "scheduled"):
+        duration = election.options.get("duration_minutes")
+        options = {
+            key: value for key, value in election.options.items() if key != "duration_minutes"
+        }
+    else:
+        raise v.BallotError("This election is not waiting to start.")
+
+    if len(election.candidates) < 2:
+        raise v.BallotError("At least two candidates are required before voting can start.")
+
+    election.options = options
+    election.closes_at = (
+        (time.time() if now is None else now) + duration * 60 if duration else None
+    )
+    election.starts_at = None
+    election.status = "open"

@@ -86,6 +86,7 @@ class Election:
     public_ballots: bool = False
     message_id: int | None = None
     created_at: float = field(default_factory=time.time)
+    starts_at: float | None = None
     closes_at: float | None = None
     proposal_message_ids: list[int] = field(default_factory=list)
     dummy: bool = False
@@ -370,7 +371,9 @@ class Store:
 
     def open_elections(self) -> list[Election]:
         return [
-            e for e in self.elections.values() if e.status in ("submitting", "nominating", "open")
+            e
+            for e in self.elections.values()
+            if e.status in ("submitting", "nominating", "scheduled", "open")
         ]
 
     def in_guild(self, guild_id: int) -> list[Election]:

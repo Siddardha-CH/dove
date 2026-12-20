@@ -7,6 +7,16 @@ _FR = {
     "Option submissions are open. Use `/election suggest` to propose an alternative; the poll creator or a server admin will review it and start voting.": "Les propositions d'options sont ouvertes. Utilisez `/election suggest` ; le créateur du sondage ou un administrateur les examinera avant de lancer le vote.",
     "No options have been approved yet.": "Aucune option n'a encore été approuvée.",
     "Provide candidates or enable open submissions.": "Indiquez les options ou ouvrez les propositions.",
+    "Start time must be an ISO 8601 date-time with a timezone.": "L'heure de début doit être une date ISO 8601 avec fuseau horaire.",
+    "Start time must include a timezone, such as +00:00.": "L'heure de début doit inclure un fuseau horaire, par exemple +00:00.",
+    "Start time must be in the future.": "L'heure de début doit être dans le futur.",
+    "Start scheduling is only available when option submissions are closed.": "La programmation du début est uniquement possible lorsque les propositions d'options sont fermées.",
+    "Choose either a scheduled start time or manual start.": "Choisissez une heure de début programmée ou un lancement manuel.",
+    "This election is not waiting to start.": "Cette élection n'est pas en attente de lancement.",
+    "Voting is scheduled to start automatically at the displayed time. The creator or a server admin can also start it early with `/election start`.": "Le vote commencera automatiquement à l'heure indiquée. Le créateur ou un administrateur peut aussi le lancer plus tôt avec `/election start`.",
+    "Voting has not started. The creator or a server admin can start it with `/election start`.": "Le vote n'a pas commencé. Le créateur ou un administrateur peut le lancer avec `/election start`.",
+    "Voting has not started yet; use `/election start` when ready.": "Le vote n'a pas encore commencé ; utilisez `/election start` lorsque vous êtes prêt.",
+    "Voting has not started yet; results are not available.": "Le vote n'a pas encore commencé ; les résultats ne sont pas disponibles.",
     "Leave candidates blank when opening option submissions.": "Laissez les options vides pour ouvrir les propositions.",
     "This election is not accepting option submissions.": "Cette élection n'accepte pas les propositions d'options.",
     "That option is already on the ballot or awaiting review.": "Cette option figure déjà sur le bulletin ou est en attente d'examen.",
@@ -44,6 +54,7 @@ _FR = {
     "Voting rule": "Règle de vote",
     " (points: {points})": " (points : {points})",
     "Closes": "Clôture",
+    "Starts": "Début",
     "Poll #{id} • Ballots: {count}": "Sondage n°{id} • Bulletins : {count}",
     "This election was cancelled.": "Ce sondage a été annulé.",
     "Select one candidate to support.": "Sélectionnez une option à soutenir.",
@@ -178,6 +189,19 @@ def ballot_error(error: Exception, language: str) -> str:
         "Empty candidate name.": "Le nom de l'option est vide.",
         "Candidates can't contain `> = ~ : ; ,`.": "Les options ne peuvent pas contenir `> = ~ : ; ,`.",
         "Leave candidates blank when opening option submissions.": "Laissez les options vides pour ouvrir les propositions.",
+        "Start time must be an ISO 8601 date-time with a timezone.": _FR[
+            "Start time must be an ISO 8601 date-time with a timezone."
+        ],
+        "Start time must include a timezone, such as +00:00.": _FR[
+            "Start time must include a timezone, such as +00:00."
+        ],
+        "Start time must be in the future.": _FR["Start time must be in the future."],
+        "Start scheduling is only available when option submissions are closed.": _FR[
+            "Start scheduling is only available when option submissions are closed."
+        ],
+        "Choose either a scheduled start time or manual start.": _FR[
+            "Choose either a scheduled start time or manual start."
+        ],
     }
     if text in exact:
         return exact[text]
