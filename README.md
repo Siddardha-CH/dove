@@ -65,7 +65,19 @@ The `compose.yaml` file runs the published image at `ghcr.io/b0gz1b/dove:latest`
 
 To update the image, run `docker compose pull` followed by `docker compose up -d`. To pin a release, replace `latest` in `compose.yaml` with a version tag, such as `1.2.3`. Back up the `dove-data` volume regularly; do not use `docker compose down -v` unless you intend to delete election data.
 
-Push a `vMAJOR.MINOR.PATCH` tag to publish a versioned image and create a GitHub Release after CI passes. The GHCR package must be public for unauthenticated image pulls.
+Push a `vMAJOR.MINOR.PATCH` tag to publish a versioned image and create a GitHub Release after CI passes. For unauthenticated pulls, make the GHCR package public; the CD job can pull a private package when this repository has Actions read access.
+
+### Deploy to a Proxmox home server with CD
+
+The CD job publishes `ghcr.io/b0gz1b/dove:latest` after CI succeeds on `main`, then updates the bot on a self-hosted GitHub Actions runner. A manual run from the Actions tab can also publish and deploy `main`.
+
+1. In Proxmox, create a small Debian VM for DOVE (for example, 1 vCPU, 1 GiB RAM, and an 8 GiB disk) and give it a stable LAN address. Install Docker Engine and the Compose plugin. The bot needs outbound DNS and HTTPS to Discord, GitHub, and GHCR; do not expose Docker or SSH to the public internet.
+2. Create a dedicated Linux user for the runner and add it to the `docker` group. The Docker group grants root-equivalent access, so keep this runner isolated in its VM and do not use it for untrusted pull-request jobs.
+3. As that user, create `~/dove-deploy/.env` with `DISCORD_TOKEN=...` and restrict it to owner read/write (`chmod 600 ~/dove-deploy/.env`). Keep the token and `.env` on the VM; do not add them to GitHub secrets or the repository. The first CD run installs `compose.yaml` into this directory.
+4. In the repository, open **Settings → Actions → Runners → New self-hosted runner**. Follow GitHub's Linux x64 setup instructions on the VM and register the runner with the additional label `dove-deploy`. Install and start it as a service under the dedicated user, after that user has Docker access. The runner initiates outbound connections to GitHub, so no inbound port forwarding is required.
+5. If the GHCR package is private, open its package settings and grant this repository Actions access with **Read** permission. The deploy job logs in using its short-lived `GITHUB_TOKEN`; no registry token needs to be stored on the VM.
+6. After this workflow is on `main`, push a change to `main` or run **Actions → CI and release → Run workflow** on `main`. CI must pass before the image is published and deployed. The runner copies the Compose file, pulls the new image, and recreates the container; the `dove-data` volume remains in place.
+7. Check the Actions run, then on the VM run `cd ~/dove-deploy && docker compose ps` and `docker compose logs --tail=100 dove`. Back up the `dove-data` volume regularly.
 
 ## Data and privacy
 
@@ -156,7 +168,19 @@ Le fichier `compose.yaml` lance l'image publiée `ghcr.io/b0gz1b/dove:latest` et
 
 Pour mettre l'image à jour, exécutez `docker compose pull`, puis `docker compose up -d`. Pour fixer une version, remplacez `latest` dans `compose.yaml` par un tag, par exemple `1.2.3`. Sauvegardez régulièrement le volume `dove-data` ; n'utilisez pas `docker compose down -v` sauf si vous souhaitez supprimer les données des scrutins.
 
-La publication d'un tag `vMAJOR.MINOR.PATCH` crée une image versionnée et une GitHub Release après réussite de l'intégration continue. Le paquet GHCR doit être public pour permettre le téléchargement sans authentification.
+La publication d'un tag `vMAJOR.MINOR.PATCH` crée une image versionnée et une GitHub Release après réussite de l'intégration continue. Pour télécharger l'image sans authentification, rendez le paquet GHCR public ; le workflow CD peut télécharger un paquet privé si ce dépôt dispose d'un accès Actions en lecture.
+
+### Déployer sur un serveur domestique Proxmox avec CD
+
+Après réussite de l'intégration continue sur `main`, le workflow publie `ghcr.io/b0gz1b/dove:latest`, puis met à jour le bot via un runner GitHub Actions auto-hébergé. Un lancement manuel depuis l'onglet Actions peut également publier et déployer `main`.
+
+1. Dans Proxmox, créez une petite VM Debian pour DOVE (par exemple, 1 vCPU, 1 Gio de mémoire et un disque de 8 Gio) avec une adresse LAN stable. Installez Docker Engine et le plugin Compose. Le bot a besoin d'un accès DNS et HTTPS sortant vers Discord, GitHub et GHCR ; n'exposez ni Docker ni SSH sur Internet.
+2. Créez un utilisateur Linux dédié au runner et ajoutez-le au groupe `docker`. Ce groupe donne des privilèges équivalents à root : isolez le runner dans sa VM et ne l'utilisez pas pour les workflows de demandes de tirage non fiables.
+3. Avec cet utilisateur, créez `~/dove-deploy/.env` avec `DISCORD_TOKEN=...` et limitez les permissions au propriétaire (`chmod 600 ~/dove-deploy/.env`). Gardez le jeton et le fichier `.env` sur la VM ; ne les ajoutez ni aux secrets GitHub ni au dépôt. Le premier déploiement CD y installera `compose.yaml`.
+4. Dans le dépôt, ouvrez **Settings → Actions → Runners → New self-hosted runner**. Suivez les instructions Linux x64 de GitHub sur la VM et ajoutez le label `dove-deploy`. Installez et démarrez le runner comme service avec l'utilisateur dédié, après lui avoir accordé l'accès à Docker. Le runner initie des connexions sortantes vers GitHub : aucune redirection de port entrant n'est nécessaire.
+5. Si le paquet GHCR est privé, ouvrez ses paramètres et accordez à ce dépôt l'accès Actions avec le rôle **Read**. Le job CD s'authentifie avec son `GITHUB_TOKEN` de courte durée ; aucun jeton de registre n'est à conserver sur la VM.
+6. Après l'ajout de ce workflow à `main`, poussez une modification sur `main` ou lancez **Actions → CI and release → Run workflow** sur `main`. L'image n'est publiée et déployée qu'après la réussite de l'intégration continue. Le runner copie le fichier Compose, télécharge la nouvelle image et recrée le conteneur ; le volume `dove-data` est conservé.
+7. Vérifiez l'exécution Actions, puis sur la VM lancez `cd ~/dove-deploy && docker compose ps` et `docker compose logs --tail=100 dove`. Sauvegardez régulièrement le volume `dove-data`.
 
 ### Données et confidentialité
 
