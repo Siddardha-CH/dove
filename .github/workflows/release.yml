@@ -77,8 +77,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Pull and restart DOVE
         run: |
-          install -d -m 0750 "$HOME/dove-deploy"
-          install -m 0644 compose.yaml "$HOME/dove-deploy/compose.yaml"
-          cd "$HOME/dove-deploy"
+          install -m 0644 compose.yaml /opt/appdata/compose/compose.yaml
+          cd /opt/appdata/compose
           docker compose pull
           docker compose up -d --remove-orphans
