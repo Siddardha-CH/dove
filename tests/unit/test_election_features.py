@@ -38,6 +38,11 @@ def _election(store, **kwargs):
     return asyncio.run(store.create(**defaults))
 
 
+def test_proxy_commands_have_valid_descriptions():
+    for command in (bot.proxy, bot.proxies):
+        assert 1 <= len(command.description) <= 100
+
+
 def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
     tmp_path, monkeypatch
 ):

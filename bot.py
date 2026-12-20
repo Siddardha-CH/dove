@@ -1642,7 +1642,7 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
 
 @election.command(
     name="proxy",
-    description="Give your vote to another user as proxy or revoke it / Donner votre vote à un autre utilisateur en tant que mandataire ou le révoquer",
+    description="Delegate your vote or revoke a proxy / Déléguer votre vote ou révoquer une procuration",
 )
 @app_commands.describe(
     election_id="The election number / Numéro indiqué dans le sondage",
@@ -1703,7 +1703,7 @@ async def proxy(
 
 @election.command(
     name="proxies",
-    description="List all proxy assignments for this election / Lister toutes les affectations de mandataire pour cette élection",
+    description="List this election's proxy assignments / Lister les procurations de cette élection",
 )
 async def proxies(interaction: discord.Interaction, election_id: int):
     e = await _get(interaction, election_id)
