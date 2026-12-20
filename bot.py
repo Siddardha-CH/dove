@@ -415,8 +415,11 @@ async def _save_ballot(interaction: discord.Interaction, e: Election, data) -> b
         )
         return False
     user_id = str(interaction.user.id)
-    # Store ballot at user's own ID; tally function handles proxy redirection
-    e.ballots[user_id] = data
+    # In dummy mode, accumulate multiple ballots per user; otherwise overwrite
+    if e.dummy:
+        e.ballots.setdefault(user_id, []).append(data)
+    else:
+        e.ballots[user_id] = data
     await store.save()
     schedule_refresh(interaction.client, e)
     return True
