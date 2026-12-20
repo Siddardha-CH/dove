@@ -59,6 +59,7 @@ async def _run_smoke(token, guild_id, database_path):
     os.environ["DEV_GUILD_ID"] = str(guild_id)
     import bot as ballot_bot
 
+    ballot_bot.store = Store(database_path)
     client = ballot_bot.bot
     gateway = None
     channel = None
