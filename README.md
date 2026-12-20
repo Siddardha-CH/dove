@@ -51,25 +51,56 @@ Set `DEV_GUILD_ID` in `.env` to sync slash commands to one server during develop
 
 ## Docker deployment
 
-The `compose.yaml` file runs the published image at `ghcr.io/b0gz1b/dove:latest` and stores election data in the persistent `dove-data` volume.
+The `compose.yaml` file runs the published image at `ghcr.io/b0gz1b/dove:latest`. It expects the Compose file and `.env` in `/opt/appdata/compose` and stores election data in the adjacent `/opt/appdata/dove` directory.
 
-1. Install Docker Engine and Docker Compose on an always-on host. Copy `compose.yaml` into a deployment directory.
-2. Create `.env` in that directory and set `DISCORD_TOKEN`. Keep the file private.
+1. Install Docker Engine and Docker Compose on an always-on host. Create `/opt/appdata/compose` for deployment configuration and `/opt/appdata/dove` for persistent election data.
+2. Copy `compose.yaml` into `/opt/appdata/compose`, create `/opt/appdata/compose/.env`, and set `DISCORD_TOKEN`. Keep the file private.
 3. Start DOVE:
 
    ```bash
+   cd /opt/appdata/compose
    docker compose pull
    docker compose up -d
    docker compose logs -f dove
    ```
 
-To update the image, run `docker compose pull` followed by `docker compose up -d`. To pin a release, replace `latest` in `compose.yaml` with a version tag, such as `1.2.3`. Back up the `dove-data` volume regularly; do not use `docker compose down -v` unless you intend to delete election data.
+To update the image, run `docker compose pull` followed by `docker compose up -d`. To pin a release, replace `latest` in `compose.yaml` with a version tag, such as `1.2.3`. Back up `/opt/appdata/dove` regularly; keep the SQLite database and its `-wal`/`-shm` files together.
 
-Push a `vMAJOR.MINOR.PATCH` tag to publish a versioned image and create a GitHub Release after CI passes. The GHCR package must be public for unauthenticated image pulls.
+For an existing deployment using the old `dove-data` Docker volume, stop DOVE with `docker compose down` (do not add `-v`), find its volume name with `docker volume ls --filter label=com.docker.compose.volume=dove-data`, and copy its contents into `/opt/appdata/dove` before starting the new Compose file:
+
+```bash
+docker run --rm --user 0:0 \
+  -v <existing-volume-name>:/from:ro \
+  -v /opt/appdata/dove:/to \
+  alpine sh -c 'cp -a /from/. /to/ && chown -R 10001:10001 /to'
+```
+
+Keep the old volume until the new deployment has been verified.
+
+Push a `vMAJOR.MINOR.PATCH` tag to publish a versioned image and create a GitHub Release after CI passes. For unauthenticated pulls, make the GHCR package public; the CD job can pull a private package when this repository has Actions read access.
+
+### Deploy to a Proxmox home server with CD
+
+The CD job publishes `ghcr.io/b0gz1b/dove:latest` after CI succeeds on `main`, then updates the bot on a self-hosted GitHub Actions runner. A manual run from the Actions tab can also publish and deploy `main`.
+
+1. In Proxmox, create a small Debian VM for DOVE (for example, 1 vCPU, 1 GiB RAM, and an 8 GiB disk) and give it a stable LAN address. Install Docker Engine and the Compose plugin. The bot needs outbound DNS and HTTPS to Discord, GitHub, and GHCR; do not expose Docker or SSH to the public internet.
+2. Create a dedicated Linux user named `runner` for the GitHub Actions runner and add it to the `docker` group. The Docker group grants root-equivalent access, so keep this runner isolated in its VM and do not use it for untrusted pull-request jobs. Create the two deployment directories with the required ownership:
+
+   ```bash
+   sudo install -d -o runner -g runner -m 0750 /opt/appdata/compose
+   sudo install -d -o 10001 -g 10001 -m 0750 /opt/appdata/dove
+   ```
+
+   The container runs as UID/GID `10001`; if `/opt/appdata/dove` already contains election data, ensure its database and any SQLite `-wal`/`-shm` files are writable by that UID before deploying.
+3. As `runner`, create `/opt/appdata/compose/.env` with `DISCORD_TOKEN=...` and restrict it to owner read/write (`chmod 600 /opt/appdata/compose/.env`). Keep the token and `.env` on the VM; do not add them to GitHub secrets or the repository. The CD job copies `compose.yaml` into `/opt/appdata/compose`; its `../dove` mount stores data in `/opt/appdata/dove`.
+4. In the repository, open **Settings → Actions → Runners → New self-hosted runner**. Follow GitHub's Linux x64 setup instructions on the VM and register the runner with the additional label `dove-deploy`. Install and start it as a service under `runner`, after that user has Docker access. The runner initiates outbound connections to GitHub, so no inbound port forwarding is required.
+5. If the GHCR package is private, open its package settings and grant this repository Actions access with **Read** permission. The deploy job logs in using its short-lived `GITHUB_TOKEN`; no registry token needs to be stored on the VM.
+6. After this workflow is on `main`, push a change to `main` or run **Actions → CI and release → Run workflow** on `main`. CI must pass before the image is published and deployed. The runner copies the Compose file, pulls the new image, and recreates the container; `/opt/appdata/dove` remains in place.
+7. Check the Actions run, then on the VM run `cd /opt/appdata/compose && docker compose ps` and `docker compose logs --tail=100 dove`. Back up `/opt/appdata/dove` regularly.
 
 ## Data and privacy
 
-Election data, including voter IDs, ballots, option submissions, and proxy assignments, is stored in the SQLite database configured by `BALLOTBOT_DB` (default path: `elections.json`). Existing JSON data at that path is migrated to SQLite automatically on startup. SQLite uses WAL mode; keep the database and its `-wal`/`-shm` files together on persistent local storage, and back up the database using a SQLite-aware method or while the bot is stopped. The Docker deployment stores them in the `dove-data` volume. The bot does not delete closed or cancelled polls automatically; operators are responsible for access controls, backups, and retention.
+Election data, including voter IDs, ballots, option submissions, and proxy assignments, is stored in the SQLite database configured by `BALLOTBOT_DB` (default path: `elections.json`). Existing JSON data at that path is migrated to SQLite automatically on startup. SQLite uses WAL mode; keep the database and its `-wal`/`-shm` files together on persistent local storage, and back up the database using a SQLite-aware method or while the bot is stopped. The Docker deployment stores them in `/opt/appdata/dove`. The bot does not delete closed or cancelled polls automatically; operators are responsible for access controls, backups, and retention.
 
 Ballot publication requires the poll creator or a member with **Manage Server**. Anonymous publication omits voter IDs, but a person's choices may still be identifiable from context. Identified publication requires `public_ballots` to be enabled when creating the poll. See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md) for the deployment-specific information that must be completed before use.
 
@@ -142,25 +173,56 @@ Définissez `DEV_GUILD_ID` dans `.env` pour synchroniser les commandes slash ave
 
 ### Déploiement Docker
 
-Le fichier `compose.yaml` lance l'image publiée `ghcr.io/b0gz1b/dove:latest` et conserve les données dans le volume persistant `dove-data`.
+Le fichier `compose.yaml` lance l'image publiée `ghcr.io/b0gz1b/dove:latest`. Il suppose que le fichier Compose et `.env` se trouvent dans `/opt/appdata/compose` et conserve les données dans le répertoire adjacent `/opt/appdata/dove`.
 
-1. Installez Docker Engine et Docker Compose sur un hôte toujours en ligne. Copiez `compose.yaml` dans un répertoire de déploiement.
-2. Créez un fichier `.env` dans ce répertoire et renseignez `DISCORD_TOKEN`. Protégez ce fichier.
+1. Installez Docker Engine et Docker Compose sur un hôte toujours en ligne. Créez `/opt/appdata/compose` pour la configuration et `/opt/appdata/dove` pour les données persistantes.
+2. Copiez `compose.yaml` dans `/opt/appdata/compose`, créez `/opt/appdata/compose/.env` et renseignez `DISCORD_TOKEN`. Protégez ce fichier.
 3. Lancez DOVE :
 
    ```bash
+   cd /opt/appdata/compose
    docker compose pull
    docker compose up -d
    docker compose logs -f dove
    ```
 
-Pour mettre l'image à jour, exécutez `docker compose pull`, puis `docker compose up -d`. Pour fixer une version, remplacez `latest` dans `compose.yaml` par un tag, par exemple `1.2.3`. Sauvegardez régulièrement le volume `dove-data` ; n'utilisez pas `docker compose down -v` sauf si vous souhaitez supprimer les données des scrutins.
+Pour mettre l'image à jour, exécutez `docker compose pull`, puis `docker compose up -d`. Pour fixer une version, remplacez `latest` dans `compose.yaml` par un tag, par exemple `1.2.3`. Sauvegardez régulièrement `/opt/appdata/dove` et conservez ensemble la base SQLite et ses fichiers `-wal`/`-shm`.
 
-La publication d'un tag `vMAJOR.MINOR.PATCH` crée une image versionnée et une GitHub Release après réussite de l'intégration continue. Le paquet GHCR doit être public pour permettre le téléchargement sans authentification.
+Pour une installation existante qui utilise l'ancien volume Docker `dove-data`, arrêtez DOVE avec `docker compose down` (sans `-v`), trouvez le nom du volume avec `docker volume ls --filter label=com.docker.compose.volume=dove-data`, puis copiez son contenu dans `/opt/appdata/dove` avant de lancer le nouveau fichier Compose :
+
+```bash
+docker run --rm --user 0:0 \
+  -v <nom-du-volume-existant>:/from:ro \
+  -v /opt/appdata/dove:/to \
+  alpine sh -c 'cp -a /from/. /to/ && chown -R 10001:10001 /to'
+```
+
+Conservez l'ancien volume jusqu'à ce que le nouveau déploiement ait été vérifié.
+
+La publication d'un tag `vMAJOR.MINOR.PATCH` crée une image versionnée et une GitHub Release après réussite de l'intégration continue. Pour télécharger l'image sans authentification, rendez le paquet GHCR public ; le workflow CD peut télécharger un paquet privé si ce dépôt dispose d'un accès Actions en lecture.
+
+### Déployer sur un serveur domestique Proxmox avec CD
+
+Après réussite de l'intégration continue sur `main`, le workflow publie `ghcr.io/b0gz1b/dove:latest`, puis met à jour le bot via un runner GitHub Actions auto-hébergé. Un lancement manuel depuis l'onglet Actions peut également publier et déployer `main`.
+
+1. Dans Proxmox, créez une petite VM Debian pour DOVE (par exemple, 1 vCPU, 1 Gio de mémoire et un disque de 8 Gio) avec une adresse LAN stable. Installez Docker Engine et le plugin Compose. Le bot a besoin d'un accès DNS et HTTPS sortant vers Discord, GitHub et GHCR ; n'exposez ni Docker ni SSH sur Internet.
+2. Créez un utilisateur Linux dédié nommé `runner` pour le runner GitHub Actions et ajoutez-le au groupe `docker`. Ce groupe donne des privilèges équivalents à root : isolez le runner dans sa VM et ne l'utilisez pas pour les workflows de demandes de tirage non fiables. Créez les deux répertoires avec les propriétaires requis :
+
+   ```bash
+   sudo install -d -o runner -g runner -m 0750 /opt/appdata/compose
+   sudo install -d -o 10001 -g 10001 -m 0750 /opt/appdata/dove
+   ```
+
+   Le conteneur s'exécute avec l'UID/GID `10001` ; si `/opt/appdata/dove` contient déjà des données, vérifiez que la base et ses fichiers SQLite `-wal`/`-shm` sont accessibles en écriture pour cet UID avant le déploiement.
+3. Avec l'utilisateur `runner`, créez `/opt/appdata/compose/.env` avec `DISCORD_TOKEN=...` et limitez les permissions au propriétaire (`chmod 600 /opt/appdata/compose/.env`). Gardez le jeton et le fichier `.env` sur la VM ; ne les ajoutez ni aux secrets GitHub ni au dépôt. Le job CD copie `compose.yaml` dans `/opt/appdata/compose` ; son montage `../dove` conserve les données dans `/opt/appdata/dove`.
+4. Dans le dépôt, ouvrez **Settings → Actions → Runners → New self-hosted runner**. Suivez les instructions Linux x64 de GitHub sur la VM et ajoutez le label `dove-deploy`. Installez et démarrez le runner comme service avec `runner`, après lui avoir accordé l'accès à Docker. Le runner initie des connexions sortantes vers GitHub : aucune redirection de port entrant n'est nécessaire.
+5. Si le paquet GHCR est privé, ouvrez ses paramètres et accordez à ce dépôt l'accès Actions avec le rôle **Read**. Le job CD s'authentifie avec son `GITHUB_TOKEN` de courte durée ; aucun jeton de registre n'est à conserver sur la VM.
+6. Après l'ajout de ce workflow à `main`, poussez une modification sur `main` ou lancez **Actions → CI and release → Run workflow** sur `main`. L'image n'est publiée et déployée qu'après la réussite de l'intégration continue. Le runner copie le fichier Compose, télécharge la nouvelle image et recrée le conteneur ; `/opt/appdata/dove` reste en place.
+7. Vérifiez l'exécution Actions, puis sur la VM lancez `cd /opt/appdata/compose && docker compose ps` et `docker compose logs --tail=100 dove`. Sauvegardez régulièrement `/opt/appdata/dove`.
 
 ### Données et confidentialité
 
-Les données, dont les identifiants Discord, les bulletins, les propositions d'options et les procurations, sont enregistrées dans la base SQLite définie par `BALLOTBOT_DB` (chemin par défaut : `elections.json`). Les anciennes données JSON à cet emplacement sont automatiquement migrées vers SQLite au démarrage. SQLite utilise le mode WAL ; conservez la base et ses fichiers `-wal`/`-shm` ensemble sur un stockage local persistant, et effectuez les sauvegardes avec un outil compatible SQLite ou lorsque le bot est arrêté. Le déploiement Docker les stocke dans le volume `dove-data`. Le bot ne supprime pas automatiquement les scrutins clos ou annulés ; l'exploitant est responsable des contrôles d'accès, des sauvegardes et de la durée de conservation.
+Les données, dont les identifiants Discord, les bulletins, les propositions d'options et les procurations, sont enregistrées dans la base SQLite définie par `BALLOTBOT_DB` (chemin par défaut : `elections.json`). Les anciennes données JSON à cet emplacement sont automatiquement migrées vers SQLite au démarrage. SQLite utilise le mode WAL ; conservez la base et ses fichiers `-wal`/`-shm` ensemble sur un stockage local persistant, et effectuez les sauvegardes avec un outil compatible SQLite ou lorsque le bot est arrêté. Le déploiement Docker les stocke dans `/opt/appdata/dove`. Le bot ne supprime pas automatiquement les scrutins clos ou annulés ; l'exploitant est responsable des contrôles d'accès, des sauvegardes et de la durée de conservation.
 
 La publication des bulletins est réservée au créateur du sondage ou aux membres ayant la permission **Gérer le serveur**. Le mode anonyme omet les identifiants, mais le contexte peut permettre de déduire les choix. La publication nominative nécessite l'activation de `public_ballots` lors de la création. Consultez [PRIVACY.md](PRIVACY.md) et [TERMS.md](TERMS.md) et complétez les informations propres à votre déploiement avant toute utilisation.
 
