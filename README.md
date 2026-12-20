@@ -69,7 +69,7 @@ Push a `vMAJOR.MINOR.PATCH` tag to publish a versioned image and create a GitHub
 
 ## Data and privacy
 
-Election data, including voter IDs, ballots, option submissions, and proxy assignments, is stored in the JSON file configured by `BALLOTBOT_DB` (default: `elections.json`). The Docker deployment stores it in the `dove-data` volume. The bot does not delete closed or cancelled polls automatically; operators are responsible for access controls, backups, and retention.
+Election data, including voter IDs, ballots, option submissions, and proxy assignments, is stored in the SQLite database configured by `BALLOTBOT_DB` (default path: `elections.json`). Existing JSON data at that path is migrated to SQLite automatically on startup. SQLite uses WAL mode; keep the database and its `-wal`/`-shm` files together on persistent local storage, and back up the database using a SQLite-aware method or while the bot is stopped. The Docker deployment stores them in the `dove-data` volume. The bot does not delete closed or cancelled polls automatically; operators are responsible for access controls, backups, and retention.
 
 Ballot publication requires the poll creator or a member with **Manage Server**. Anonymous publication omits voter IDs, but a person's choices may still be identifiable from context. Identified publication requires `public_ballots` to be enabled when creating the poll. See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md) for the deployment-specific information that must be completed before use.
 
@@ -160,7 +160,7 @@ La publication d'un tag `vMAJOR.MINOR.PATCH` crée une image versionnée et une 
 
 ### Données et confidentialité
 
-Les données, dont les identifiants Discord, les bulletins, les propositions d'options et les procurations, sont enregistrées dans le fichier JSON défini par `BALLOTBOT_DB` (`elections.json` par défaut). Le déploiement Docker utilise le volume `dove-data`. Le bot ne supprime pas automatiquement les scrutins clos ou annulés ; l'exploitant est responsable des contrôles d'accès, des sauvegardes et de la durée de conservation.
+Les données, dont les identifiants Discord, les bulletins, les propositions d'options et les procurations, sont enregistrées dans la base SQLite définie par `BALLOTBOT_DB` (chemin par défaut : `elections.json`). Les anciennes données JSON à cet emplacement sont automatiquement migrées vers SQLite au démarrage. SQLite utilise le mode WAL ; conservez la base et ses fichiers `-wal`/`-shm` ensemble sur un stockage local persistant, et effectuez les sauvegardes avec un outil compatible SQLite ou lorsque le bot est arrêté. Le déploiement Docker les stocke dans le volume `dove-data`. Le bot ne supprime pas automatiquement les scrutins clos ou annulés ; l'exploitant est responsable des contrôles d'accès, des sauvegardes et de la durée de conservation.
 
 La publication des bulletins est réservée au créateur du sondage ou aux membres ayant la permission **Gérer le serveur**. Le mode anonyme omet les identifiants, mais le contexte peut permettre de déduire les choix. La publication nominative nécessite l'activation de `public_ballots` lors de la création. Consultez [PRIVACY.md](PRIVACY.md) et [TERMS.md](TERMS.md) et complétez les informations propres à votre déploiement avant toute utilisation.
 

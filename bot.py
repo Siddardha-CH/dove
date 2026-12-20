@@ -417,7 +417,7 @@ async def _save_ballot(interaction: discord.Interaction, e: Election, data) -> b
     user_id = str(interaction.user.id)
     # In dummy mode, accumulate multiple ballots per user; otherwise overwrite
     if e.dummy:
-        e.ballots.setdefault(user_id, []).append(data)
+        e.ballots[user_id] = [*e.ballots.get(user_id, []), data]
     else:
         e.ballots[user_id] = data
     await store.save()
