@@ -180,7 +180,7 @@ def _add_chunked_lines(
 
 
 def _result_chart(e: Election) -> tuple[str, list[str]]:
-    ballots = list(e.ballots.values())
+    ballots = _flatten_ballots(e)
     counts = dict.fromkeys(e.candidates, 0.0)
     if e.ballot_kind == "single":
         for choice in ballots:
@@ -414,10 +414,30 @@ async def _save_ballot(interaction: discord.Interaction, e: Election, data) -> b
             _t(e.guild_id, "This election is closed."), ephemeral=True
         )
         return False
-    e.ballots[str(interaction.user.id)] = data
+    user_id = str(interaction.user.id)
+    # In dummy mode, accumulate multiple ballots per user; otherwise overwrite
+    if e.dummy:
+        e.ballots.setdefault(user_id, []).append(data)
+    else:
+        e.ballots[user_id] = data
     await store.save()
     schedule_refresh(interaction.client, e)
     return True
+
+
+def _proxy_target(e: Election, user_id: str) -> str | None:
+    """Resolve a user's delegation chain, returning None for invalid cycles."""
+    seen = {user_id}
+    target = e.procurations.get(user_id)
+    while target is not None:
+        if target in seen:
+            return None
+        seen.add(target)
+        next_target = e.procurations.get(target)
+        if next_target is None:
+            return target
+        target = next_target
+    return user_id
 
 
 def describe_ballot(e: Election, data) -> str:
@@ -536,6 +556,10 @@ class RankingModal(discord.ui.Modal):
             )
 
 
+def _example_ranking(e: Election) -> str:
+    return " > ".join(str(index) for index in range(1, len(e.candidates) + 1))
+
+
 class GradesModal(discord.ui.Modal):
     def __init__(self, e: Election, current):
         mg = e.options.get("max_grade", 10)
@@ -570,11 +594,6 @@ def describe_plain_ranking(ranking) -> str:
     return " > ".join(" = ".join(level) for level in ranking)
 
 
-def _example_ranking(e: Election) -> str:
-    n = len(e.candidates)
-    return " > ".join(str(i) for i in range(1, min(n, 4) + 1))
-
-
 # ---- persistent buttons (survive restarts via DynamicItem) -----------------
 class VoteButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:vote:(?P<id>[0-9]+)"):
     def __init__(self, election_id: int):
@@ -603,7 +622,19 @@ class VoteButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:vo
             return await interaction.response.send_message(
                 _t(e.guild_id, "This election is closed."), ephemeral=True
             )
-        current = e.ballots.get(str(interaction.user.id))
+        user_id = str(interaction.user.id)
+        if user_id in e.procurations:
+            return await interaction.response.send_message(
+                _t(
+                    e.guild_id,
+                    "Revoke your proxy before casting your own ballot.",
+                ),
+                ephemeral=True,
+            )
+        current = e.ballots.get(user_id)
+        # In dummy mode, current may be a list of ballots; use the last one for display
+        if e.dummy and isinstance(current, list):
+            current = current[-1] if current else None
         k = e.ballot_kind
         if k in ("single", "veto"):
             view = PickOneView(e)
@@ -653,9 +684,18 @@ class MyBallotButton(
             return await interaction.response.send_message(
                 _t(interaction.guild_id, "Election not found."), ephemeral=True
             )
-        data = e.ballots.get(str(interaction.user.id))
+        user_id = str(interaction.user.id)
+        owner = _proxy_target(e, user_id)
+        data = e.ballots.get(owner) if owner else None
+        # In dummy mode, data may be a list of ballots; show the last one
+        if e.dummy and isinstance(data, list):
+            data = data[-1] if data else None
         text = (
-            describe_ballot(e, data)
+            (
+                _t(e.guild_id, "Your proxy's ballot: {ballot}", ballot=describe_ballot(e, data))
+                if user_id in e.procurations
+                else describe_ballot(e, data)
+            )
             if data is not None
             else _t(e.guild_id, "You haven't voted yet.")
         )
@@ -714,8 +754,33 @@ def can_manage(interaction: discord.Interaction, e: Election) -> bool:
 # ============================================================================
 # Closing / tallying
 # ============================================================================
+def _flatten_ballots(e: Election) -> list:
+    """Flatten effective ballots, including votes cast through proxies."""
+    return _get_proxy_effective_ballots(e)
+
+
+def _get_proxy_effective_ballots(e: Election) -> list:
+    """Count each voter's ballot, using their proxy's ballot while delegated."""
+    result: list = []
+    voters = set(e.ballots) | set(e.procurations)
+    for voter in voters:
+        owner = _proxy_target(e, voter)
+        if owner is None:
+            continue
+        data = e.ballots.get(owner)
+        if data is None:
+            continue
+        if e.dummy and isinstance(data, list):
+            result.extend(data)
+        else:
+            result.append(data)
+    return result
+
+
 def tally(e: Election) -> v.Outcome:
-    return v.evaluate(e.rule_key, e.ballot_kind, list(e.ballots.values()), e.candidates, e.options)
+    return v.evaluate(
+        e.rule_key, e.ballot_kind, _get_proxy_effective_ballots(e), e.candidates, e.options
+    )
 
 
 async def close_election(bot: commands.Bot, e: Election):
@@ -806,6 +871,7 @@ RULE_CHOICES = _localized_rule_choices()
     max_grade="[Range / Majority Judgment] highest grade (default 10) / Note maximale",
     duration_minutes="Voting duration in minutes (starts after option review) / Durée du vote",
     public_ballots="Allow voter-identifiable ballot publication after tally / Autoriser la publication nominative",
+    dummy="Allow multiple votes from the same user for testing / Autoriser plusieurs votes du même utilisateur pour les tests",
 )
 @app_commands.choices(rule=RULE_CHOICES)
 async def create(
@@ -819,6 +885,7 @@ async def create(
     max_grade: app_commands.Range[int, 1, 100] = 10,
     duration_minutes: app_commands.Range[int, 1, 60 * 24 * 30] | None = None,
     public_ballots: bool = False,
+    dummy: bool = False,
 ):
     try:
         e = await services.create_election(
@@ -835,6 +902,7 @@ async def create(
             max_grade=max_grade,
             duration_minutes=duration_minutes,
             public_ballots=public_ballots,
+            dummy=dummy,
         )
     except v.BallotError as err:
         return await interaction.response.send_message(
@@ -895,15 +963,175 @@ async def suggest(
         )
     proposal_id = e.next_option_submission_id
     e.next_option_submission_id += 1
-    e.pending_options.append(
-        OptionSubmission(
-            id=proposal_id,
-            name=name,
-            description=(description or "").strip(),
-            user_id=str(interaction.user.id),
-        )
+    proposal = OptionSubmission(
+        id=proposal_id,
+        name=name,
+        description=(description or "").strip(),
+        user_id=str(interaction.user.id),
     )
+    e.pending_options.append(proposal)
+    e.option_submissions.append(proposal)
     await store.save()
+    # Post anonymized submission embed to the channel
+    # Build the embed with anonymized submitter
+    em = discord.Embed(
+        title=_t(e.guild_id, "Option Submission #{id}", id=e.pending_options[-1].id),
+        description=f"**{e.pending_options[-1].name}**\n"
+        f"{_t(e.guild_id, 'Description:')} "
+        f"{e.pending_options[-1].description or _t(e.guild_id, '*no description*')}",
+        color=0x23395B,
+    )
+    em.add_field(
+        name=_t(e.guild_id, "Submitter"),
+        value=_t(e.guild_id, "Submitted by a member"),
+        inline=True,
+    )
+    em.set_footer(text=_t(e.guild_id, "Election #{id}", id=e.id))
+
+    # Create Accept/Reject buttons - only actionable by poller/admin
+    view = discord.ui.View(timeout=None)
+
+    async def reject_callback(interaction: discord.Interaction):
+        if not can_manage(interaction, e):
+            return await interaction.response.send_message(
+                _t(
+                    e.guild_id,
+                    "Only the poller or someone with **Manage Server** can do that.",
+                ),
+                ephemeral=True,
+            )
+        # Extract submission ID from the button's custom_id
+        proposal_id_str = None
+        try:
+            components = interaction.message.components
+            if components:
+                for row in components:
+                    for item in row.children:
+                        if (
+                            hasattr(item, "custom_id")
+                            and item.custom_id
+                            and "option_reject:" in item.custom_id
+                        ):
+                            proposal_id_str = item.custom_id.split(":", 1)[1]
+                            break
+                    if proposal_id_str:
+                        break
+        except Exception:
+            pass
+        # Fall back to looking at the last pending option if we can't extract the ID
+        if proposal_id_str is None:
+            proposal_id_str = str(e.pending_options[-1].id) if e.pending_options else None
+        proposal_id = int(proposal_id_str) if proposal_id_str else None
+        proposal = (
+            next((item for item in e.pending_options if item.id == proposal_id), None)
+            if proposal_id
+            else None
+        )
+        if proposal is None:
+            return await interaction.response.send_message(
+                _t(e.guild_id, "Option submission not found."), ephemeral=True
+            )
+        e.pending_options.remove(proposal)
+        proposal.review_status = "rejected"
+        proposal.reviewed_by = str(interaction.user.id)
+        await store.save()
+        await _update_submission_message(interaction.client, e, proposal)
+        await interaction.response.send_message(
+            _t(e.guild_id, "Rejected the option submission **{option}**."),
+            ephemeral=True,
+        )
+
+    async def accept_callback(interaction: discord.Interaction):
+        if not can_manage(interaction, e):
+            return await interaction.response.send_message(
+                _t(
+                    e.guild_id,
+                    "Only the poller or someone with **Manage Server** can do that.",
+                ),
+                ephemeral=True,
+            )
+        # Extract submission ID from the button's custom_id
+        proposal_id_str = None
+        try:
+            components = interaction.message.components
+            if components:
+                for row in components:
+                    for item in row.children:
+                        if (
+                            hasattr(item, "custom_id")
+                            and item.custom_id
+                            and "option_accept:" in item.custom_id
+                        ):
+                            proposal_id_str = item.custom_id.split(":", 1)[1]
+                            break
+                    if proposal_id_str:
+                        break
+        except Exception:
+            pass
+        # Fall back to looking at the last pending option if we can't extract the ID
+        if proposal_id_str is None:
+            proposal_id_str = str(e.pending_options[-1].id) if e.pending_options else None
+        proposal_id = int(proposal_id_str) if proposal_id_str else None
+        proposal = (
+            next((item for item in e.pending_options if item.id == proposal_id), None)
+            if proposal_id
+            else None
+        )
+        if proposal is None:
+            return await interaction.response.send_message(
+                _t(e.guild_id, "Option submission not found."), ephemeral=True
+            )
+        # Update the option: add to candidates, record submitter, remove from pending
+        e.candidates.append(proposal.name)
+        e.option_submitters[proposal.name] = proposal.user_id
+        if proposal.description:
+            e.option_descriptions[proposal.name] = proposal.description
+        e.pending_options.remove(proposal)
+        proposal.review_status = "approved"
+        proposal.reviewed_by = str(interaction.user.id)
+        await store.save()
+        await _update_submission_message(interaction.client, e, proposal)
+        # Refresh the poll message
+        await _refresh_poll_message(interaction.client, e)
+        await interaction.response.send_message(
+            _t(
+                e.guild_id,
+                "Option **{option}** approved and added to the ballot.",
+                option=proposal.name,
+            ),
+            ephemeral=True,
+        )
+
+    submission_id = e.pending_options[-1].id if e.pending_options else 0
+    btn_accept = discord.ui.Button(
+        label=_t(e.guild_id, "Accept"),
+        style=discord.ButtonStyle.success,
+        emoji="✅",
+        custom_id=f"option_accept:{submission_id}",
+    )
+    btn_accept.callback = accept_callback
+
+    btn_reject = discord.ui.Button(
+        label=_t(e.guild_id, "Reject"),
+        style=discord.ButtonStyle.danger,
+        emoji="❌",
+        custom_id=f"option_reject:{submission_id}",
+    )
+    btn_reject.callback = reject_callback
+
+    view.add_item(btn_accept)
+    view.add_item(btn_reject)
+
+    # Post to the channel
+    channel = interaction.client.get_channel(
+        e.channel_id
+    ) or await interaction.client.fetch_channel(e.channel_id)
+    message = await channel.send(embed=em, view=view)
+    proposal.message_id = message.id
+    # Track this message ID so we can wipe it on start
+    e.proposal_message_ids.append(message.id)
+    await store.save()
+
     await interaction.response.send_message(
         _t(
             e.guild_id,
@@ -915,6 +1143,35 @@ async def suggest(
     )
 
 
+async def _update_submission_message(
+    bot: commands.Bot, e: Election, proposal: OptionSubmission
+):
+    if not proposal.message_id:
+        return
+    try:
+        channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
+        message = await channel.fetch_message(proposal.message_id)
+        embed = message.embeds[0].copy()
+        status = (
+            _t(e.guild_id, "Approved")
+            if proposal.review_status == "approved"
+            else _t(e.guild_id, "Rejected")
+        )
+        embed.add_field(
+            name=_t(e.guild_id, "Review status"),
+            value=_t(
+                e.guild_id,
+                "{status} by <@{reviewer}>",
+                status=status,
+                reviewer=proposal.reviewed_by,
+            ),
+            inline=True,
+        )
+        await message.edit(embed=embed, view=None)
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+        log.warning("Couldn't update option submission %s: %s", proposal.id, exc)
+
+
 @election.command(
     name="review_options",
     description="Review pending options (poll creator or server admin) / Examiner les propositions",
@@ -924,20 +1181,27 @@ async def review_options(interaction: discord.Interaction, election_id: int):
     e = await _get(interaction, election_id)
     if not e:
         return
-    if not can_manage(interaction, e):
-        return await interaction.response.send_message(
-            _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
-            ephemeral=True,
-        )
+    is_poller = interaction.user.id == e.creator_id or (
+        hasattr(interaction, "permissions") and interaction.permissions.manage_guild
+    )
     if not e.pending_options:
         return await interaction.response.send_message(
             _t(e.guild_id, "There are no pending option submissions."), ephemeral=True
         )
-    lines = [
-        f"**#{item.id} — {item.name}** — <@{item.user_id}>"
-        + (f"\n{item.description}" if item.description else "")
-        for item in e.pending_options
-    ]
+    lines = []
+    for item in e.pending_options:
+        submitter = f"<@{item.user_id}>" if is_poller else _t(e.guild_id, "A member")
+        status = item.review_status or "pending"
+        status_text = {
+            "approved": _t(e.guild_id, "Approved"),
+            "rejected": _t(e.guild_id, "Rejected"),
+            "pending": _t(e.guild_id, "Pending"),
+        }.get(status, status)
+        desc = item.description or ""
+        lines.append(
+            f"**#{item.id}** — {item.name} — {submitter}\n"
+            f"{_t(e.guild_id, 'Status:')} {status_text}" + (f"\n{item.description}" if desc else "")
+        )
     chunks: list[str] = []
     current = ""
     for line in lines:
@@ -990,7 +1254,10 @@ async def approve_option(interaction: discord.Interaction, election_id: int, sub
     if proposal.description:
         e.option_descriptions[proposal.name] = proposal.description
     e.pending_options.remove(proposal)
+    proposal.review_status = "approved"
+    proposal.reviewed_by = str(interaction.user.id)
     await store.save()
+    await _update_submission_message(interaction.client, e, proposal)
     schedule_refresh(interaction.client, e)
     await interaction.response.send_message(
         _t(
@@ -1028,11 +1295,65 @@ async def reject_option(interaction: discord.Interaction, election_id: int, subm
             _t(e.guild_id, "No pending option submission with that number."), ephemeral=True
         )
     e.pending_options.remove(proposal)
+    proposal.review_status = "rejected"
+    proposal.reviewed_by = str(interaction.user.id)
     await store.save()
+    await _update_submission_message(interaction.client, e, proposal)
     await interaction.response.send_message(
         _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
         ephemeral=True,
     )
+
+
+@election.command(
+    name="option_recap",
+    description="Show a recap of option submissions / Récapitulatif des propositions",
+)
+@app_commands.describe(election_id="The election number / Numéro indiqué dans le sondage")
+async def option_recap(interaction: discord.Interaction, election_id: int):
+    e = await _get(interaction, election_id)
+    if not e:
+        return
+    if not e.option_submissions:
+        return await interaction.response.send_message(
+            _t(e.guild_id, "No option submissions have been made yet."), ephemeral=True
+        )
+    # Check if user can see submitter info
+    is_poller = interaction.user.id == e.creator_id or (
+        hasattr(interaction, "permissions") and interaction.permissions.manage_guild
+    )
+    lines = []
+    for submission in e.option_submissions:
+        submitter = f"<@{submission.user_id}>" if is_poller else _t(e.guild_id, "A member")
+        status = submission.review_status or "pending"
+        status_text = {
+            "approved": _t(e.guild_id, "Approved"),
+            "rejected": _t(e.guild_id, "Rejected"),
+            "pending": _t(e.guild_id, "Pending"),
+        }.get(status, status)
+        desc = submission.description or _t(e.guild_id, "*no description*")
+        lines.append(
+            f"**#{submission.id}** — {submitter}: {submission.name}\n"
+            f"{_t(e.guild_id, 'Description:')} {desc}\n"
+            f"{_t(e.guild_id, 'Status:')} {status_text}"
+            + (
+                f"\n{_t(e.guild_id, 'Reviewed by:')} <@{submission.reviewed_by}>"
+                if submission.reviewed_by
+                else ""
+            )
+        )
+    chunks: list[str] = []
+    current = ""
+    for line in lines:
+        if current and len(current) + len(line) + 1 > 1800:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        chunks.append(current)
+    await interaction.response.send_message(chunks[0], ephemeral=True)
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk, ephemeral=True)
 
 
 @election.command(
@@ -1180,6 +1501,18 @@ async def start(interaction: discord.Interaction, election_id: int):
             _t(e.guild_id, "At least two candidates are required before voting can start."),
             ephemeral=True,
         )
+    # Wipe proposition messages from the chat, but keep data in memory
+    for msg_id in e.proposal_message_ids:
+        try:
+            channel = interaction.client.get_channel(
+                e.channel_id
+            ) or await interaction.client.fetch_channel(e.channel_id)
+            msg = await channel.fetch_message(msg_id)
+            await msg.delete()
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            pass  # Message already deleted or inaccessible
+    e.proposal_message_ids = []
+    await store.save()
     try:
         duration = e.options.get("duration_minutes")
         options = services.build_rule_options(
@@ -1202,7 +1535,16 @@ async def start(interaction: discord.Interaction, election_id: int):
     await interaction.followup.send(_t(e.guild_id, "Voting has started."), ephemeral=True)
 
 
-async def _get(interaction: discord.Interaction, election_id: int) -> Election | None:
+async def _get(interaction: discord.Interaction, election_id: int | None = None) -> Election | None:
+    if election_id is None:
+        # Return the most recent election on this guild, or None
+        guild_elections = store.in_guild(interaction.guild_id)
+        if not guild_elections:
+            await interaction.response.send_message(
+                _t(interaction.guild_id, "No election found on this server."), ephemeral=True
+            )
+            return None
+        return guild_elections[0]
     e = store.get(election_id, interaction.guild_id)
     if not e:
         await interaction.response.send_message(
@@ -1293,35 +1635,118 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
                 )
             )
         else:
-            res = await asyncio.to_thread(
-                v.compare_rankings, list(e.ballots.values()), e.candidates
-            )
+            res = await asyncio.to_thread(v.compare_rankings, _flatten_ballots(e), e.candidates)
             embeds.append(compare_embed(e, res))
     await interaction.followup.send(embeds=embeds)
 
 
 @election.command(
-    name="cancel", description="Cancel an open poll without tallying / Annuler sans dépouiller"
+    name="proxy",
+    description="Give your vote to another user as proxy or revoke it / Donner votre vote à un autre utilisateur en tant que mandataire ou le révoquer",
 )
-async def cancel(interaction: discord.Interaction, election_id: int):
+@app_commands.describe(
+    election_id="The election number / Numéro indiqué dans le sondage",
+    target="Discord user ID to give your proxy to (0 to revoke it)",
+)
+async def proxy(
+    interaction: discord.Interaction,
+    election_id: int,
+    target: app_commands.Range[str, 1, 20],
+):
+    e = await _get(interaction, election_id)
+    if not e:
+        return
+    user_id = str(interaction.user.id)
+    target_user_id = target.strip()
+    if not target_user_id.isdecimal():
+        return await interaction.response.send_message(
+            _t(e.guild_id, "Provide a numeric Discord user ID, or 0 to revoke your proxy."),
+            ephemeral=True,
+        )
+    if target_user_id == "0":
+        # Revoke proxy
+        if user_id in e.procurations:
+            del e.procurations[user_id]
+            await store.save()
+            await interaction.response.send_message(
+                _t(
+                    e.guild_id,
+                    "Your proxy has been revoked. Your vote is now your own again.",
+                ),
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                _t(e.guild_id, "You don't have an active proxy."), ephemeral=True
+            )
+    else:
+        if target_user_id == user_id:
+            return await interaction.response.send_message(
+                _t(e.guild_id, "You cannot give your proxy to yourself."), ephemeral=True
+            )
+        target_owner = _proxy_target(e, target_user_id)
+        if target_owner is None or target_owner == user_id:
+            return await interaction.response.send_message(
+                _t(e.guild_id, "That proxy assignment would create a cycle."), ephemeral=True
+            )
+        e.procurations[user_id] = target_user_id
+        await store.save()
+        await interaction.response.send_message(
+            _t(
+                e.guild_id,
+                "Your proxy has been given to user {target}.",
+                target=f"<@{target_user_id}>",
+            ),
+            ephemeral=True,
+        )
+
+
+@election.command(
+    name="proxies",
+    description="List all proxy assignments for this election / Lister toutes les affectations de mandataire pour cette élection",
+)
+async def proxies(interaction: discord.Interaction, election_id: int):
     e = await _get(interaction, election_id)
     if not e:
         return
     if not can_manage(interaction, e):
         return await interaction.response.send_message(
-            _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
+            _t(
+                e.guild_id,
+                "Only the creator or someone with **Manage Server** can see proxy assignments.",
+            ),
             ephemeral=True,
         )
-    if e.status not in ("open", "submitting", "nominating"):
-        return await interaction.response.send_message(
-            _t(e.guild_id, "That election is already finished."), ephemeral=True
+    if not e.procurations:
+        await interaction.response.send_message(
+            _t(e.guild_id, "No proxy assignments for this election."), ephemeral=True
         )
-    e.status = "cancelled"
-    await store.save()
-    await _refresh_poll_message(interaction.client, e)
+        return
+    lines = []
+    for giver_id, target_id in e.procurations.items():
+        giver_label = f"<@{giver_id}>"
+        target_label = f"<@{target_id}>"
+        lines.append(f"{giver_label} → {target_label}")
+    chunks: list[str] = []
+    current = ""
+    for line in lines:
+        if current and len(current) + len(line) + 1 > 1800:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        chunks.append(current)
     await interaction.response.send_message(
-        _t(e.guild_id, "Election #{id} cancelled.", id=e.id), ephemeral=True
+        _t(e.guild_id, "Proxy assignments for election #{id}:", id=e.id)
+        + "\n"
+        + chunks[0],
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
+    for chunk in chunks[1:]:
+        await interaction.followup.send(
+            chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
 
 
 @election.command(
@@ -1501,6 +1926,9 @@ async def ballots(interaction: discord.Interaction, election_id: int, identified
     header = _t(e.guild_id, "Public ballots for election #{id}", id=e.id)
     lines = []
     for i, (user_id, data) in enumerate(e.ballots.items(), 1):
+        # In dummy mode, data may be a list; show the last ballot
+        if e.dummy and isinstance(data, list):
+            data = data[-1] if data else None
         identity = f"<@{user_id}> — " if identified else ""
         lines.append(
             f"**{_t(e.guild_id, 'Ballot number {number}', number=i)}** — "

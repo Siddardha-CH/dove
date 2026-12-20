@@ -1,4 +1,5 @@
 """Discord-independent election workflows."""
+
 from __future__ import annotations
 
 import time
@@ -44,6 +45,7 @@ async def create_election(
     max_grade: int = 10,
     duration_minutes: int | None = None,
     public_ballots: bool = False,
+    dummy: bool = False,
 ) -> Election:
     spec = v.RULES[rule_key]
     if open_submissions:
@@ -70,6 +72,7 @@ async def create_election(
         candidates=names,
         options=options,
         public_ballots=public_ballots,
+        dummy=dummy,
         status="submitting" if open_submissions else "open",
         closes_at=(
             time.time() + duration_minutes * 60

@@ -1,0 +1,178 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+
+import bot
+from store import Store
+
+
+def _interaction(user_id, channel=None, *, manage_guild=False):
+    interaction = MagicMock()
+    interaction.guild_id = 1
+    interaction.channel_id = 10
+    interaction.user = SimpleNamespace(id=user_id, display_name=f"User {user_id}")
+    interaction.permissions = SimpleNamespace(manage_guild=manage_guild)
+    interaction.response.send_message = AsyncMock()
+    interaction.response.edit_message = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    interaction.client.get_channel.return_value = channel
+    interaction.client.fetch_channel = AsyncMock(return_value=channel)
+    return interaction
+
+
+def _election(store, **kwargs):
+    defaults = {
+        "guild_id": 1,
+        "channel_id": 10,
+        "creator_id": 99,
+        "title": "Feature test",
+        "rule_key": "plurality",
+        "ballot_kind": "single",
+        "candidates": ["Alpha", "Beta"],
+        "options": {},
+        "status": "open",
+    }
+    defaults.update(kwargs)
+    return asyncio.run(store.create(**defaults))
+
+
+def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.ballots = {"100": "Alpha", "200": "Beta", "300": "Beta"}
+    election.procurations = {"200": "100"}
+    monkeypatch.setattr(bot, "store", store)
+
+    assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Alpha", "Beta"]
+
+    interaction = _interaction(200)
+    asyncio.run(bot.proxy.callback(interaction, election.id, "0"))
+
+    assert "200" not in election.procurations
+    assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Beta", "Beta"]
+    assert Store(store.path).get(election.id).procurations == {}
+
+
+def test_dummy_election_retains_every_ballot(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, dummy=True)
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    asyncio.run(bot._save_ballot(_interaction(100), election, "Alpha"))
+    asyncio.run(bot._save_ballot(_interaction(100), election, "Beta"))
+
+    assert election.ballots == {"100": ["Alpha", "Beta"]}
+    assert bot._get_proxy_effective_ballots(election) == ["Alpha", "Beta"]
+    persisted = Store(store.path).get(election.id)
+    assert persisted.dummy is True
+    assert persisted.ballots == {"100": ["Alpha", "Beta"]}
+
+
+def test_proxy_command_rejects_self_and_cycles(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    monkeypatch.setattr(bot, "store", store)
+
+    asyncio.run(bot.proxy.callback(_interaction(100), election.id, "100"))
+    assert election.procurations == {}
+
+    asyncio.run(bot.proxy.callback(_interaction(100), election.id, "200"))
+    asyncio.run(bot.proxy.callback(_interaction(200), election.id, "100"))
+
+    assert election.procurations == {"100": "200"}
+
+    poller = _interaction(99)
+    asyncio.run(bot.proxies.callback(poller, election.id))
+    proxy_list = poller.response.send_message.await_args.args[0]
+    assert "<@100>" in proxy_list and "<@200>" in proxy_list
+
+    regular_voter = _interaction(300)
+    asyncio.run(bot.proxies.callback(regular_voter, election.id))
+    assert "Only the creator" in regular_voter.response.send_message.await_args.args[0]
+
+
+def test_proxy_voter_can_review_delegated_ballot_and_must_revoke_before_voting(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.ballots["100"] = "Beta"
+    election.procurations["200"] = "100"
+    monkeypatch.setattr(bot, "store", store)
+
+    interaction = _interaction(200)
+    asyncio.run(bot.MyBallotButton(election.id).callback(interaction))
+    assert "Your proxy's ballot" in interaction.response.send_message.await_args.args[0]
+    assert "Beta" in interaction.response.send_message.await_args.args[0]
+
+    interaction = _interaction(200)
+    asyncio.run(bot.VoteButton(election.id).callback(interaction))
+    assert "Revoke your proxy" in interaction.response.send_message.await_args.args[0]
+
+
+def test_option_recap_retains_review_history_after_proposal_messages_are_cleared(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    channel = MagicMock()
+    messages = {}
+    next_message_id = iter((701, 702))
+
+    async def send_message(**kwargs):
+        message = MagicMock()
+        message.id = next(next_message_id)
+        message.edit = AsyncMock()
+        message.embeds = [discord.Embed(title="Option submission")]
+        messages[message.id] = message
+        return message
+
+    channel.send = AsyncMock(side_effect=send_message)
+    channel.fetch_message = AsyncMock(side_effect=lambda message_id: messages[message_id])
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    asyncio.run(
+        bot.suggest.callback(
+            _interaction(201, channel), election.id, "Accepted idea", "A useful change."
+        )
+    )
+    asyncio.run(
+        bot.suggest.callback(_interaction(202, channel), election.id, "Rejected idea", None)
+    )
+    asyncio.run(bot.approve_option.callback(_interaction(99, channel), election.id, 1))
+    asyncio.run(bot.reject_option.callback(_interaction(99, channel), election.id, 2))
+    election.proposal_message_ids.clear()
+
+    persisted = Store(store.path).get(election.id)
+    assert [(item.review_status, item.reviewed_by) for item in persisted.option_submissions] == [
+        ("approved", "99"),
+        ("rejected", "99"),
+    ]
+    assert [message.edit.await_count for message in messages.values()] == [1, 1]
+
+    interaction = _interaction(300, channel)
+    asyncio.run(bot.option_recap.callback(interaction, election.id))
+    recap = interaction.response.send_message.await_args.args[0]
+    assert "Accepted idea" in recap and "Rejected idea" in recap
+    assert "Approved" in recap and "Rejected" in recap
+    assert "<@99>" in recap
+    assert "201" not in recap and "202" not in recap
+    assert "A member" in recap
+    for message in messages.values():
+        reviewed_embed = message.edit.await_args.kwargs["embed"]
+        assert any(
+            field.name == "Review status" and "<@99>" in field.value
+            for field in reviewed_embed.fields
+        )
+
+    poller_interaction = _interaction(99, channel)
+    asyncio.run(bot.option_recap.callback(poller_interaction, election.id))
+    poller_recap = poller_interaction.response.send_message.await_args.args[0]
+    assert "<@201>" in poller_recap and "<@202>" in poller_recap
+    assert "A member" not in poller_recap

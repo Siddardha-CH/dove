@@ -35,6 +35,24 @@ def test_create_election_builds_and_persists_rule_options(tmp_path):
     assert Store(store.path).get(election.id, guild_id=999) is None
 
 
+def test_create_election_persists_dummy_mode(tmp_path):
+    store = Store(str(tmp_path / "elections.json"))
+
+    election = create(
+        store,
+        guild_id=101,
+        channel_id=202,
+        creator_id=303,
+        title="Demo",
+        rule_key="plurality",
+        candidates="Alpha, Beta",
+        dummy=True,
+    )
+
+    assert election.dummy is True
+    assert Store(store.path).get(election.id).dummy is True
+
+
 def test_create_election_keeps_open_submission_options_pending(tmp_path):
     store = Store(str(tmp_path / "elections.json"))
 
