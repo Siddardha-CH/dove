@@ -51,6 +51,18 @@ def _instructions(e: Election) -> str:
             "Option submissions are open. Use `/election suggest` to propose an alternative; "
             "the poll creator or a server admin will review it and start voting.",
         )
+    if e.status == "scheduled":
+        return _t(
+            e.guild_id,
+            "Voting is scheduled to start automatically at the displayed time. "
+            "The creator or a server admin can also start it early with `/election start`.",
+        )
+    if e.status == "draft":
+        return _t(
+            e.guild_id,
+            "Voting has not started. The creator or a server admin can start it with "
+            "`/election start`.",
+        )
     spec = v.RULES[e.rule_key]
     k = e.ballot_kind
     if k == "single":
@@ -85,7 +97,11 @@ def _instructions(e: Election) -> str:
 
 def poll_embed(e: Election) -> discord.Embed:
     spec = v.RULES[e.rule_key]
-    color = GOLD if e.status in ("submitting", "nominating") else COLOR if e.is_open else GREY
+    color = (
+        GOLD
+        if e.status in ("submitting", "nominating", "scheduled", "draft")
+        else COLOR if e.is_open else GREY
+    )
     em = discord.Embed(title=e.title, color=color, description=_instructions(e))
     candidate_fields: list[list[str]] = []
     current_field: list[str] = []
@@ -107,9 +123,9 @@ def poll_embed(e: Election) -> discord.Embed:
             e.guild_id, "Option details are available with `/election option_info`."
         )
     rule_line = _rule_label(spec, e.guild_id)
-    if e.is_open and e.rule_key == "kapproval":
+    if e.status in ("open", "draft", "scheduled") and e.rule_key == "kapproval":
         rule_line += f" (k = {e.options['k']})"
-    if e.is_open and e.rule_key == "positional":
+    if e.status in ("open", "draft", "scheduled") and e.rule_key == "positional":
         rule_line += _t(
             e.guild_id, " (points: {points})", points=", ".join(map(str, e.options["points"]))
         )
@@ -122,6 +138,12 @@ def poll_embed(e: Election) -> discord.Embed:
     footer = _t(e.guild_id, "Poll #{id} • Ballots: {count}", id=e.id, count=len(e.ballots))
     if e.closes_at and e.is_open:
         em.add_field(name=_t(e.guild_id, "Closes"), value=f"<t:{int(e.closes_at)}:R>", inline=True)
+    if e.starts_at and e.status == "scheduled":
+        em.add_field(
+            name=_t(e.guild_id, "Starts"),
+            value=f"<t:{int(e.starts_at)}:F> (<t:{int(e.starts_at)}:R>)",
+            inline=True,
+        )
     disclosure = _t(
         e.guild_id,
         " • Anonymous ballots may be released after tally; identified publication is also permitted."
@@ -825,13 +847,20 @@ class BallotBot(commands.Bot):
         self.auto_close.start()
 
     async def on_ready(self):
-        log.info("Logged in as %s (%d open elections)", self.user, len(store.open_elections()))
+        log.info("Logged in as %s (%d active elections)", self.user, len(store.open_elections()))
 
     @tasks.loop(seconds=20)
     async def auto_close(self):
         now = time.time()
         for e in store.open_elections():
-            if e.closes_at and e.closes_at <= now:
+            if e.status == "scheduled" and e.starts_at and e.starts_at <= now:
+                try:
+                    services.start_election(e, now=now)
+                    await store.save()
+                    await _refresh_poll_message(self, e)
+                except Exception:
+                    log.exception("scheduled start failed for %s", e.id)
+            elif e.closes_at and e.closes_at <= now:
                 try:
                     await close_election(self, e)
                 except Exception:
@@ -872,6 +901,8 @@ RULE_CHOICES = _localized_rule_choices()
     duration_minutes="Voting duration in minutes (starts after option review) / Durée du vote",
     public_ballots="Allow voter-identifiable ballot publication after tally / Autoriser la publication nominative",
     dummy="Allow multiple votes from the same user for testing / Autoriser plusieurs votes du même utilisateur pour les tests",
+    start_at="ISO 8601 date-time with timezone, e.g. 2026-12-25T18:00+00:00 / Date et heure ISO 8601 avec fuseau",
+    manual_start="Create now, start later with /election start / Créer sans lancer ; démarrer avec /election start",
 )
 @app_commands.choices(rule=RULE_CHOICES)
 async def create(
@@ -886,6 +917,8 @@ async def create(
     duration_minutes: app_commands.Range[int, 1, 60 * 24 * 30] | None = None,
     public_ballots: bool = False,
     dummy: bool = False,
+    start_at: app_commands.Range[str, 1, 50] | None = None,
+    manual_start: bool = False,
 ):
     try:
         e = await services.create_election(
@@ -903,6 +936,8 @@ async def create(
             duration_minutes=duration_minutes,
             public_ballots=public_ballots,
             dummy=dummy,
+            start_at=start_at,
+            manual_start=manual_start,
         )
     except v.BallotError as err:
         return await interaction.response.send_message(
@@ -1412,7 +1447,7 @@ async def describe_option(
             _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
             ephemeral=True,
         )
-    if e.status not in ("open", "submitting", "nominating"):
+    if e.status not in ("open", "submitting", "nominating", "draft", "scheduled"):
         return await interaction.response.send_message(
             _t(
                 e.guild_id,
@@ -1475,7 +1510,7 @@ async def candidates(interaction: discord.Interaction, election_id: int):
 
 
 @election.command(
-    name="start", description="Start voting after option review / Lancer le vote après examen"
+    name="start", description="Start an election / Lancer une élection"
 )
 @app_commands.describe(election_id="The election number / Numéro indiqué dans le sondage")
 async def start(interaction: discord.Interaction, election_id: int):
@@ -1487,9 +1522,21 @@ async def start(interaction: discord.Interaction, election_id: int):
             _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
             ephemeral=True,
         )
+    if e.status in ("draft", "scheduled"):
+        try:
+            services.start_election(e)
+        except v.BallotError as err:
+            return await interaction.response.send_message(
+                f"❌ {i18n.ballot_error(err, i18n.language_for(store, e.guild_id))}",
+                ephemeral=True,
+            )
+        await interaction.response.defer(ephemeral=True)
+        await store.save()
+        await _refresh_poll_message(interaction.client, e)
+        return await interaction.followup.send(_t(e.guild_id, "Voting has started."), ephemeral=True)
     if e.status not in ("submitting", "nominating"):
         return await interaction.response.send_message(
-            _t(e.guild_id, "This election is not accepting option submissions."), ephemeral=True
+            _t(e.guild_id, "This election is not waiting to start."), ephemeral=True
         )
     if e.pending_options:
         return await interaction.response.send_message(
@@ -1514,21 +1561,11 @@ async def start(interaction: discord.Interaction, election_id: int):
     e.proposal_message_ids = []
     await store.save()
     try:
-        duration = e.options.get("duration_minutes")
-        options = services.build_rule_options(
-            v.RULES[e.rule_key],
-            len(e.candidates),
-            e.options.get("pending_k"),
-            e.options.get("pending_points"),
-            e.options.get("pending_max_grade", 10),
-        )
+        services.start_election(e)
     except v.BallotError as err:
         return await interaction.response.send_message(
             f"❌ {i18n.ballot_error(err, i18n.language_for(store, e.guild_id))}", ephemeral=True
         )
-    e.options = options
-    e.closes_at = time.time() + duration * 60 if duration else None
-    e.status = "open"
     await interaction.response.defer(ephemeral=True)
     await store.save()
     await _refresh_poll_message(interaction.client, e)
@@ -1570,10 +1607,10 @@ async def close(interaction: discord.Interaction, election_id: int):
             _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
             ephemeral=True,
         )
-    if e.status in ("submitting", "nominating"):
+    if e.status in ("submitting", "nominating", "draft", "scheduled"):
         return await interaction.response.send_message(
             _t(
-                e.guild_id, "Voting has not started yet; use `/election start` after option review."
+                e.guild_id, "Voting has not started yet; use `/election start` when ready."
             ),
             ephemeral=True,
         )
@@ -1606,6 +1643,11 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
     if e.status in ("submitting", "nominating"):
         return await interaction.response.send_message(
             _t(e.guild_id, "Option submissions are still open; results are not available yet."),
+            ephemeral=True,
+        )
+    if e.status in ("draft", "scheduled"):
+        return await interaction.response.send_message(
+            _t(e.guild_id, "Voting has not started yet; results are not available."),
             ephemeral=True,
         )
     if e.is_open:
@@ -1758,7 +1800,15 @@ async def list_(interaction: discord.Interaction):
         return await interaction.response.send_message(
             _t(interaction.guild_id, "No elections yet. Try `/election create`."), ephemeral=True
         )
-    icon = {"submitting": "🟡", "nominating": "🟡", "open": "🟢", "closed": "🔴", "cancelled": "⚫"}
+    icon = {
+        "submitting": "🟡",
+        "nominating": "🟡",
+        "draft": "⚪",
+        "scheduled": "🟡",
+        "open": "🟢",
+        "closed": "🔴",
+        "cancelled": "⚫",
+    }
     lines = [
         f"{icon[e.status]} **#{e.id}** — {e.title[:60]} · {_rule_label(v.RULES[e.rule_key], e.guild_id)} · "
         f"{len(e.ballots)} {_t(e.guild_id, 'Ballots').lower()}"

@@ -61,6 +61,24 @@ async def main():
     B.poll_view(e)  # DynamicItems construct inside a View
     assert "1." in str(B.poll_embed(e).fields[0].value)
 
+    # ---------- create a prepared election and start it later
+    draft_creator = fake_interaction(99)
+    draft_creator.original_response = AsyncMock(return_value=SimpleNamespace(id=502))
+    await B.create.callback(
+        draft_creator,
+        title="Manual start",
+        rule=B.app_commands.Choice(name="Plurality", value="plurality"),
+        candidates="Alpha, Beta",
+        manual_start=True,
+    )
+    draft = B.store.get(B.store.next_id - 1)
+    assert draft.status == "draft"
+    assert "has not started" in B.poll_embed(draft).description
+    start_interaction = fake_interaction(99)
+    await B.start.callback(start_interaction, draft.id)
+    assert draft.status == "open"
+    assert "started" in start_interaction.followup.send.call_args.args[0]
+
     # A maximum-size valid candidate list must fit Discord's per-field limit.
     long_candidates = [f"Option {i:02} " + "x" * (60 - len(f"Option {i:02} ")) for i in range(25)]
     long_election = await B.store.create(

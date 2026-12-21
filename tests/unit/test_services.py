@@ -80,6 +80,86 @@ def test_create_election_keeps_open_submission_options_pending(tmp_path):
     assert election.closes_at is None
 
 
+def test_create_election_can_be_created_without_starting(tmp_path):
+    store = Store(str(tmp_path / "elections.db"))
+
+    election = create(
+        store,
+        guild_id=1,
+        channel_id=2,
+        creator_id=3,
+        title="Community choices",
+        rule_key="plurality",
+        candidates="Existing, Alternative",
+        duration_minutes=30,
+        manual_start=True,
+    )
+
+    assert election.status == "draft"
+    assert election.closes_at is None
+    assert election.starts_at is None
+    assert election.options == {"duration_minutes": 30}
+    assert Store(store.path).get(election.id).status == "draft"
+
+    services.start_election(election, now=1_000)
+    assert election.status == "open"
+    assert election.closes_at == 2_800
+    assert election.options == {}
+
+
+def test_create_election_can_schedule_start_and_start_manually(tmp_path):
+    store = Store(str(tmp_path / "elections.db"))
+    start_at = "2030-01-02T03:04:05+00:00"
+
+    election = create(
+        store,
+        guild_id=1,
+        channel_id=2,
+        creator_id=3,
+        title="Community choices",
+        rule_key="plurality",
+        candidates="Existing, Alternative",
+        duration_minutes=30,
+        start_at=start_at,
+    )
+
+    assert election.status == "scheduled"
+    assert election.starts_at == pytest.approx(1893553445)
+    assert election.closes_at is None
+    assert Store(store.path).get(election.id).starts_at == election.starts_at
+
+    services.start_election(election, now=1893553445)
+    assert election.status == "open"
+    assert election.starts_at is None
+    assert election.closes_at == 1893555245
+    assert election.options == {}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"start_at": "2030-01-02T03:04:05"}, "must include a timezone"),
+        ({"start_at": "not-a-date"}, "ISO 8601"),
+        ({"start_at": "2000-01-02T03:04:05+00:00"}, "must be in the future"),
+        ({"manual_start": True, "start_at": "2030-01-02T03:04:05+00:00"}, "Choose either"),
+    ],
+)
+def test_create_election_rejects_invalid_start_options(tmp_path, kwargs, message):
+    store = Store(str(tmp_path / "elections.db"))
+    with pytest.raises(voting.BallotError, match=message):
+        create(
+            store,
+            guild_id=1,
+            channel_id=2,
+            creator_id=3,
+            title="Invalid",
+            rule_key="plurality",
+            candidates="Alpha, Beta",
+            **kwargs,
+        )
+    assert store.elections == {}
+
+
 @pytest.mark.parametrize(
     ("rule_key", "candidates", "kwargs", "message"),
     [
