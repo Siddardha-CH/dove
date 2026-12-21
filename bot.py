@@ -453,13 +453,29 @@ def schedule_refresh(bot: commands.Bot, e: Election):
     _refresh_tasks[e.id] = asyncio.create_task(later())
 
 
-async def _save_ballot(interaction: discord.Interaction, e: Election, data) -> bool:
+async def _save_ballot(
+    interaction: discord.Interaction,
+    e: Election,
+    data,
+    ballot_owner: str | None = None,
+) -> bool:
     if not e.is_open:
         await interaction.response.send_message(
             _t(e.guild_id, "This election is closed."), ephemeral=True
         )
         return False
     user_id = str(interaction.user.id)
+    if ballot_owner is not None:
+        if e.procurations.get(ballot_owner) != user_id:
+            await interaction.response.send_message(
+                _t(e.guild_id, "That voter is no longer delegated to you."),
+                ephemeral=True,
+            )
+            return False
+        e.proxy_ballots.setdefault(user_id, {})[ballot_owner] = data
+        await store.save()
+        schedule_refresh(interaction.client, e)
+        return True
     # In dummy mode, accumulate multiple ballots per user; otherwise overwrite
     if e.dummy:
         e.ballots[user_id] = [*e.ballots.get(user_id, []), data]
@@ -500,9 +516,10 @@ def describe_ballot(e: Election, data) -> str:
 
 
 class PickOneView(discord.ui.View):
-    def __init__(self, e: Election):
+    def __init__(self, e: Election, ballot_owner: str | None = None):
         super().__init__(timeout=300)
         self.election_id = e.id
+        self.ballot_owner = ballot_owner
         placeholder = _t(
             e.guild_id,
             "Select a candidate to veto…"
@@ -522,7 +539,7 @@ class PickOneView(discord.ui.View):
     async def on_select(self, interaction: discord.Interaction):
         e = store.get(self.election_id)
         choice = e.candidates[int(self.select.values[0])]
-        if await _save_ballot(interaction, e, choice):
+        if await _save_ballot(interaction, e, choice, self.ballot_owner):
             await interaction.response.edit_message(
                 content=_t(
                     e.guild_id,
@@ -534,9 +551,10 @@ class PickOneView(discord.ui.View):
 
 
 class ApprovalView(discord.ui.View):
-    def __init__(self, e: Election, current: list[str] | None):
+    def __init__(self, e: Election, current: list[str] | None, ballot_owner: str | None = None):
         super().__init__(timeout=300)
         self.election_id = e.id
+        self.ballot_owner = ballot_owner
         current = current or []
         self.select = discord.ui.Select(
             placeholder=_t(e.guild_id, "Select every candidate you approve of…"),
@@ -553,7 +571,7 @@ class ApprovalView(discord.ui.View):
     async def on_select(self, interaction: discord.Interaction):
         e = store.get(self.election_id)
         data = [e.candidates[int(i)] for i in sorted(self.select.values, key=int)]
-        if await _save_ballot(interaction, e, data):
+        if await _save_ballot(interaction, e, data, self.ballot_owner):
             await interaction.response.edit_message(
                 content=_t(
                     e.guild_id,
@@ -565,9 +583,10 @@ class ApprovalView(discord.ui.View):
 
 
 class RankingModal(discord.ui.Modal):
-    def __init__(self, e: Election, current):
+    def __init__(self, e: Election, current, ballot_owner: str | None = None):
         super().__init__(title=_t(e.guild_id, "Rank: {title}", title=e.title)[:45])
         self.election_id = e.id
+        self.ballot_owner = ballot_owner
         default = describe_plain_ranking(current) if current else ""
         self.field = discord.ui.TextInput(
             label=_t(e.guild_id, "Preference order; = for ties")[:45],
@@ -594,7 +613,7 @@ class RankingModal(discord.ui.Modal):
                 ),
                 ephemeral=True,
             )
-        if await _save_ballot(interaction, e, ranking):
+        if await _save_ballot(interaction, e, ranking, self.ballot_owner):
             await interaction.response.send_message(
                 _t(e.guild_id, "✅ Recorded.\n{ballot}", ballot=describe_ballot(e, ranking)),
                 ephemeral=True,
@@ -606,10 +625,11 @@ def _example_ranking(e: Election) -> str:
 
 
 class GradesModal(discord.ui.Modal):
-    def __init__(self, e: Election, current):
+    def __init__(self, e: Election, current, ballot_owner: str | None = None):
         mg = e.options.get("max_grade", 10)
         super().__init__(title=_t(e.guild_id, "Grade: {title}", title=e.title)[:45])
         self.election_id = e.id
+        self.ballot_owner = ballot_owner
         lines = [f"{c}: {current[c] if current and c in current else ''}" for c in e.candidates]
         self.field = discord.ui.TextInput(
             label=_t(e.guild_id, "Grade each candidate 0–{grade}", grade=mg),
@@ -628,7 +648,7 @@ class GradesModal(discord.ui.Modal):
             return await interaction.response.send_message(
                 f"❌ {i18n.ballot_error(err, i18n.language_for(store, e.guild_id))}", ephemeral=True
             )
-        if await _save_ballot(interaction, e, grades):
+        if await _save_ballot(interaction, e, grades, self.ballot_owner):
             await interaction.response.send_message(
                 _t(e.guild_id, "✅ Recorded.\n{ballot}", ballot=describe_ballot(e, grades)),
                 ephemeral=True,
@@ -640,6 +660,96 @@ def describe_plain_ranking(ranking) -> str:
 
 
 # ---- persistent buttons (survive restarts via DynamicItem) -----------------
+class ProxyBallotView(discord.ui.View):
+    PAGE_SIZE = 24
+
+    def __init__(self, e: Election, givers: list[str], include_own: bool = True):
+        super().__init__(timeout=300)
+        self.election_id = e.id
+        self.guild_id = e.guild_id
+        self.givers = givers
+        self.include_own = include_own
+        self.page = 0
+        self.select = discord.ui.Select(
+            placeholder=_t(e.guild_id, "Choose which ballot to cast")
+        )
+        self.select.callback = self.on_select
+        self.add_item(self.select)
+        self.previous_button = discord.ui.Button(
+            label=_t(e.guild_id, "Previous"),
+            style=discord.ButtonStyle.secondary,
+            row=1,
+            disabled=True,
+        )
+        self.previous_button.callback = self.previous_page
+        self.add_item(self.previous_button)
+        self.next_button = discord.ui.Button(
+            label=_t(e.guild_id, "Next"),
+            style=discord.ButtonStyle.secondary,
+            row=1,
+            disabled=len(givers) <= self.PAGE_SIZE,
+        )
+        self.next_button.callback = self.next_page
+        self.add_item(self.next_button)
+        self._set_page_options()
+
+    def _set_page_options(self):
+        start = self.page * self.PAGE_SIZE
+        givers = self.givers[start : start + self.PAGE_SIZE]
+        options = (
+            [discord.SelectOption(label=_t(self.guild_id, "My own ballot"), value="self")]
+            if self.page == 0 and self.include_own
+            else []
+        )
+        options.extend(
+            discord.SelectOption(label=f"Ballot for <@{giver}>", value=giver)
+            for giver in givers
+        )
+        self.select.options = options
+        self.previous_button.disabled = self.page == 0
+        self.next_button.disabled = start + self.PAGE_SIZE >= len(self.givers)
+
+    async def on_select(self, interaction: discord.Interaction):
+        e = store.get(self.election_id)
+        choice = self.select.values[0]
+        ballot_owner = None if choice == "self" else choice
+        current = (
+            e.ballots.get(str(interaction.user.id))
+            if ballot_owner is None
+            else e.proxy_ballots.get(str(interaction.user.id), {}).get(ballot_owner)
+        )
+        if e.dummy and isinstance(current, list):
+            current = current[-1] if current else None
+
+        k = e.ballot_kind
+        if k in ("single", "veto"):
+            await interaction.response.send_message(
+                _t(e.guild_id, "Pick one:"),
+                view=PickOneView(e, ballot_owner),
+                ephemeral=True,
+            )
+        elif k == "approval":
+            await interaction.response.send_message(
+                _t(e.guild_id, "Select all candidates you approve of:"),
+                view=ApprovalView(e, current, ballot_owner),
+                ephemeral=True,
+            )
+        elif k == "grades":
+            await interaction.response.send_modal(GradesModal(e, current, ballot_owner))
+        else:
+            await interaction.response.send_modal(RankingModal(e, current, ballot_owner))
+
+    async def previous_page(self, interaction: discord.Interaction):
+        self.page -= 1
+        self._set_page_options()
+        await interaction.response.edit_message(view=self)
+
+    async def next_page(self, interaction: discord.Interaction):
+        self.page += 1
+        self._set_page_options()
+        await interaction.response.edit_message(view=self)
+
+
 class VoteButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:vote:(?P<id>[0-9]+)"):
     def __init__(self, election_id: int):
         e = store.get(election_id)
@@ -668,7 +778,8 @@ class VoteButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:vo
                 _t(e.guild_id, "This election is closed."), ephemeral=True
             )
         user_id = str(interaction.user.id)
-        if user_id in e.procurations:
+        givers = [giver for giver, holder in e.procurations.items() if holder == user_id]
+        if user_id in e.procurations and not givers:
             return await interaction.response.send_message(
                 _t(
                     e.guild_id,
@@ -676,6 +787,13 @@ class VoteButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:vo
                 ),
                 ephemeral=True,
             )
+        if givers:
+            await interaction.response.send_message(
+                _t(e.guild_id, "Choose a ballot to cast"),
+                view=ProxyBallotView(e, givers, include_own=user_id not in e.procurations),
+                ephemeral=True,
+            )
+            return
         current = e.ballots.get(user_id)
         # In dummy mode, current may be a list of ballots; use the last one for display
         if e.dummy and isinstance(current, list):
@@ -732,6 +850,11 @@ class MyBallotButton(
         user_id = str(interaction.user.id)
         owner = _proxy_target(e, user_id)
         data = e.ballots.get(owner) if owner else None
+        if user_id in e.procurations:
+            holder = e.procurations[user_id]
+            data = e.proxy_ballots.get(holder, {}).get(user_id)
+            if data is None:
+                data = e.ballots.get(holder)
         # In dummy mode, data may be a list of ballots; show the last one
         if e.dummy and isinstance(data, list):
             data = data[-1] if data else None
@@ -805,14 +928,33 @@ def _flatten_ballots(e: Election) -> list:
 
 
 def _get_proxy_effective_ballots(e: Election) -> list:
-    """Count each voter's ballot, using their proxy's ballot while delegated."""
+    """Count independent ballots: one for the voter and one for each proxy delegation."""
     result: list = []
-    voters = set(e.ballots) | set(e.procurations)
-    for voter in voters:
-        owner = _proxy_target(e, voter)
-        if owner is None:
+    delegated = set(e.procurations)
+
+    for voter, data in e.ballots.items():
+        if voter in delegated:
             continue
-        data = e.ballots.get(owner)
+        if e.dummy and isinstance(data, list):
+            result.extend(data)
+        else:
+            result.append(data)
+
+    for holder, delegated_ballots in getattr(e, "proxy_ballots", {}).items():
+        for giver, data in delegated_ballots.items():
+            if e.procurations.get(giver) != holder:
+                continue
+            if e.dummy and isinstance(data, list):
+                result.extend(data)
+            else:
+                result.append(data)
+
+    # Legacy assignments and ballots cast before proxy_ballots existed keep
+    # the giver's own ballot as its delegated ballot.
+    for giver, holder in e.procurations.items():
+        if giver in getattr(e, "proxy_ballots", {}).get(holder, {}):
+            continue
+        data = e.ballots.get(giver)
         if data is None:
             continue
         if e.dummy and isinstance(data, list):
@@ -1731,7 +1873,12 @@ async def proxy(
     if target_user_id == "0":
         # Revoke proxy
         if user_id in e.procurations:
+            holder = e.procurations[user_id]
             del e.procurations[user_id]
+            if holder in e.proxy_ballots:
+                e.proxy_ballots[holder].pop(user_id, None)
+                if not e.proxy_ballots[holder]:
+                    del e.proxy_ballots[holder]
             await store.save()
             await interaction.response.send_message(
                 _t(
@@ -1749,11 +1896,26 @@ async def proxy(
             return await interaction.response.send_message(
                 _t(e.guild_id, "You cannot give your proxy to yourself."), ephemeral=True
             )
-        target_owner = _proxy_target(e, target_user_id)
-        if target_owner is None or target_owner == user_id:
+        proposed = dict(e.procurations)
+        proposed[user_id] = target_user_id
+        seen = set()
+        current = user_id
+        creates_cycle = False
+        while current in proposed:
+            if current in seen:
+                creates_cycle = True
+                break
+            seen.add(current)
+            current = proposed[current]
+        if creates_cycle:
             return await interaction.response.send_message(
                 _t(e.guild_id, "That proxy assignment would create a cycle."), ephemeral=True
             )
+        old_holder = e.procurations.get(user_id)
+        if old_holder is not None and old_holder in e.proxy_ballots:
+            e.proxy_ballots[old_holder].pop(user_id, None)
+            if not e.proxy_ballots[old_holder]:
+                del e.proxy_ballots[old_holder]
         e.procurations[user_id] = target_user_id
         await store.save()
         await interaction.response.send_message(
