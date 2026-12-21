@@ -52,7 +52,7 @@ def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
     election.procurations = {"200": "100"}
     monkeypatch.setattr(bot, "store", store)
 
-    assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Alpha", "Beta"]
+    assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Beta", "Beta"]
 
     interaction = _interaction(200)
     asyncio.run(bot.proxy.callback(interaction, election.id, "0"))
@@ -60,6 +60,51 @@ def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
     assert "200" not in election.procurations
     assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Beta", "Beta"]
     assert Store(store.path).get(election.id).procurations == {}
+
+
+def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.ballots = {"100": "Alpha"}
+    election.procurations = {"200": "100", "300": "100"}
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    assert asyncio.run(
+        bot._save_ballot(_interaction(100), election, "Beta", ballot_owner="200")
+    )
+    assert asyncio.run(
+        bot._save_ballot(_interaction(100), election, "Alpha", ballot_owner="300")
+    )
+
+    assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Alpha", "Beta"]
+    persisted = Store(store.path).get(election.id)
+    assert persisted.proxy_ballots == {"100": {"200": "Beta", "300": "Alpha"}}
+
+
+def test_proxy_ballot_picker_pages_through_unlimited_delegations(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    monkeypatch.setattr(bot, "store", store)
+    givers = [str(user_id) for user_id in range(1000, 1050)]
+    view = bot.ProxyBallotView(election, givers)
+
+    assert [option.value for option in view.select.options] == ["self", *givers[:24]]
+    assert len(view.select.options) == 25
+    assert view.previous_button.disabled
+    assert not view.next_button.disabled
+
+    interaction = _interaction(99)
+    asyncio.run(view.next_page(interaction))
+    assert [option.value for option in view.select.options] == givers[24:48]
+    assert not view.previous_button.disabled
+    assert not view.next_button.disabled
+
+    asyncio.run(view.next_page(interaction))
+    assert [option.value for option in view.select.options] == givers[48:]
+    assert view.next_button.disabled
 
 
 def test_dummy_election_retains_every_ballot(tmp_path, monkeypatch):

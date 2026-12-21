@@ -91,6 +91,7 @@ class Election:
     proposal_message_ids: list[int] = field(default_factory=list)
     dummy: bool = False
     procurations: dict[str, str] = field(default_factory=dict)
+    proxy_ballots: dict[str, dict[str, object]] = field(default_factory=dict)
     _dirty_ballots: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def __post_init__(self):
