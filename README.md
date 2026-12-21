@@ -28,6 +28,8 @@
 
 For rankings, use `>` to order options and `=` or `~` to mark ties. Unlisted options rank below those listed. Some methods require a complete, strict ranking. Grade-based methods require a grade for every option.
 
+For the two-round system, only each voter's first-ranked option counts in round one. The two highest-scoring options advance to a plurality runoff; each ballot then supports whichever finalist it ranks higher. Results show the first-round counts and the runoff counts separately.
+
 When a method needs an internal tie-break, it uses ascending lexicographic order of option names. In methods that count first or last ranks, a ballot tied at the counted rank abstains from that count.
 
 ## Run from source
@@ -150,6 +152,8 @@ DOVE is distributed under the [GNU General Public License v3.0](LICENSE). The wh
 - `/settings language` change la langue des messages de DOVE sur le serveur. La permission **Gérer le serveur** est requise.
 
 Pour classer les options, utilisez `>` ; `=` ou `~` indique une égalité. Les options omises sont classées après celles indiquées. Certaines méthodes exigent un classement complet et strict. Les méthodes par notes exigent une note pour chaque option.
+
+Pour le scrutin à deux tours, seul le premier choix de chaque votant compte au premier tour. Les deux options ayant obtenu le plus de voix participent ensuite à un second tour à la pluralité ; chaque bulletin soutient alors celle des deux options que son classement préfère. Les résultats présentent séparément les décomptes des deux tours.
 
 Lorsqu'une méthode doit départager, elle utilise l'ordre lexicographique croissant des noms d'options. Dans les méthodes qui comptent les premiers ou derniers rangs, un bulletin ex æquo au rang compté est une abstention pour ce décompte.
 

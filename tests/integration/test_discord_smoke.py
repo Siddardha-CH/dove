@@ -399,6 +399,67 @@ async def _run_smoke(token, guild_id, database_path):
                     comparison.followup_messages[-1][1]["embeds"][1].title
                 )
 
+        two_round_id = ballot_bot.store.next_id
+        two_round_creator = _SmokeInteraction(client, channel, guild_id, 55001)
+        await ballot_bot.create.callback(
+            two_round_creator,
+            title="Smoke two-round election",
+            rule=ballot_bot.app_commands.Choice(name="Two-round system", value="two_round"),
+            candidates="Alpha, Beta, Gamma",
+            open_submissions=False,
+            k=None,
+            points=None,
+            max_grade=10,
+            duration_minutes=None,
+            public_ballots=True,
+            dummy=False,
+        )
+        two_round_election = ballot_bot.store.get(two_round_id, guild_id)
+        assert two_round_election is not None
+        two_round_poll = await two_round_creator.original_response()
+        messages.append(two_round_poll)
+        rankings = [
+            "Alpha > Beta > Gamma",
+            "Alpha > Beta > Gamma",
+            "Alpha > Beta > Gamma",
+            "Beta > Gamma > Alpha",
+            "Beta > Gamma > Alpha",
+            "Gamma > Beta > Alpha",
+            "Gamma > Beta > Alpha",
+        ]
+        for index, ranking in enumerate(rankings):
+            voter_id = 55100 + index
+            voter = _SmokeInteraction(client, channel, guild_id, voter_id)
+            await ballot_bot.VoteButton(two_round_id).callback(voter)
+            modal = voter.response.modals[-1]
+            modal.field._value = ranking
+            await modal.on_submit(_SmokeInteraction(client, channel, guild_id, voter_id))
+            refresh = ballot_bot._refresh_tasks.pop(two_round_id, None)
+            if refresh is not None and not refresh.done():
+                refresh.cancel()
+                await asyncio.gather(refresh, return_exceptions=True)
+        assert len(two_round_election.ballots) == 7
+
+        await ballot_bot.close.callback(
+            _SmokeInteraction(client, channel, guild_id, 55001), two_round_id
+        )
+        two_round_final = await channel.fetch_message(two_round_poll.id)
+        assert len(two_round_final.embeds) == 2
+        round_fields = {
+            field.name: field.value for field in two_round_final.embeds[1].fields
+        }
+        assert round_fields["Round 1 — first-choice plurality"] == (
+            "`1.` **Alpha** — 3 votes\n`2.` **Beta** — 2 votes\n`3.` **Gamma** — 2 votes"
+        )
+        assert round_fields["Round 2 — runoff between the top two"] == (
+            "`1.` **Beta** — 4 votes\n`2.` **Alpha** — 3 votes"
+        )
+        result_interaction = _SmokeInteraction(client, channel, guild_id, 55002)
+        await ballot_bot.results.callback(result_interaction, two_round_id)
+        result_embed = result_interaction.followup_messages[-1][1]["embeds"][0]
+        assert any(field.name.startswith("Round 2") for field in result_embed.fields)
+        assert "Beta" in result_embed.description
+
         dummy_id = ballot_bot.store.next_id
         dummy_creator = _SmokeInteraction(client, channel, guild_id, 54001)
         await ballot_bot.create.callback(

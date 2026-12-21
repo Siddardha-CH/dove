@@ -78,6 +78,41 @@ def test_dummy_election_retains_every_ballot(tmp_path, monkeypatch):
     assert persisted.ballots == {"100": ["Alpha", "Beta"]}
 
 
+def test_two_round_results_embed_shows_both_tallies(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store,
+        rule_key="two_round",
+        ballot_kind="ranking",
+        candidates=["Alpha", "Beta", "Gamma"],
+    )
+    election.ballots = {
+        str(index): ranking
+        for index, ranking in enumerate(
+            [
+                [["Alpha"], ["Beta"], ["Gamma"]],
+                [["Alpha"], ["Beta"], ["Gamma"]],
+                [["Alpha"], ["Beta"], ["Gamma"]],
+                [["Beta"], ["Gamma"], ["Alpha"]],
+                [["Beta"], ["Gamma"], ["Alpha"]],
+                [["Gamma"], ["Beta"], ["Alpha"]],
+                [["Gamma"], ["Beta"], ["Alpha"]],
+            ]
+        )
+    }
+    monkeypatch.setattr(bot, "store", store)
+
+    embed = bot.results_embed(election, bot.tally(election))
+    round_fields = {field.name: field.value for field in embed.fields}
+
+    assert round_fields["Round 1 — first-choice plurality"].endswith(
+        "`3.` **Gamma** — 2 votes"
+    )
+    assert round_fields["Round 2 — runoff between the top two"].startswith(
+        "`1.` **Beta** — 4 votes"
+    )
+
+
 def test_proxy_command_rejects_self_and_cycles(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store)
