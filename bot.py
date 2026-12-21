@@ -178,6 +178,18 @@ def _rank_lines(outcome: v.Outcome, guild_id: int | None) -> str:
     return "\n".join(lines)
 
 
+def _round_lines(round_result: v.RoundResult, guild_id: int | None) -> list[str]:
+    lines, pos = [], 1
+    for level in round_result.order:
+        for candidate in level:
+            lines.append(
+                f"`{pos}.` **{candidate}** — "
+                f"{round_result.scores[candidate]} {_t(guild_id, 'votes')}"
+            )
+            pos += 1
+    return lines
+
+
 def _add_chunked_lines(
     embed: discord.Embed, name: str, lines: list[str], continuation: str, *, inline: bool = False
 ):
@@ -336,6 +348,17 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
         _rank_lines(outcome, e.guild_id).splitlines(),
         _t(e.guild_id, "Full ranking (continued)"),
     )
+    round_labels = {
+        "first_round": "Round 1 — first-choice plurality",
+        "runoff": "Round 2 — runoff between the top two",
+    }
+    for round_result in outcome.rounds:
+        _add_chunked_lines(
+            em,
+            _t(e.guild_id, round_labels[round_result.stage]),
+            _round_lines(round_result, e.guild_id),
+            _t(e.guild_id, "Round results (continued)"),
+        )
     chart_label, chart_lines = _result_chart(e)
     _add_chunked_lines(
         em, chart_label, chart_lines, _t(e.guild_id, "Results visualization (continued)")

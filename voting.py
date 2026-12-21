@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 import whalrus as w
@@ -134,7 +134,8 @@ _SPECS = [
              "Repeatedly eliminate the candidate with the fewest first choices.",
              _irv, "Elimination"),
     RuleSpec("two_round", "Two-round system", "ranking",
-             "Plurality round, then a runoff between the top two.",
+             "Only first choices count in round one; the top two then face a plurality runoff, "
+             "using each ballot's higher-ranked finalist.",
              _two_round, "Elimination"),
     RuleSpec("coombs", "Coombs", "ranking",
              "Repeatedly eliminate the candidate ranked last by the most voters.",
@@ -325,6 +326,13 @@ def to_whalrus_ballot(kind: str, data: Any, candidates: list[str]):
 # Evaluation
 # ----------------------------------------------------------------------------
 @dataclass
+class RoundResult:
+    stage: str
+    order: list[list[str]]
+    scores: dict[str, str]
+
+
+@dataclass
 class Outcome:
     rule_key: str
     winners: list[str]               # all co-winners (len > 1  => tie)
@@ -332,6 +340,7 @@ class Outcome:
     scores: dict[str, str] | None    # printable scores if the rule has numeric ones
     tie_broken_to: str | None = None # deterministic tie-break winner (alphabetical)
     error: str | None = None
+    rounds: list[RoundResult] = field(default_factory=list)
 
 
 def _fmt_score(x) -> str:
@@ -350,7 +359,26 @@ def _run(rule_key: str, builder, wballots: list, candidates: list[str]) -> Outco
             except Exception:
                 scores = None
         tie_to = rule.winner_ if len(winners) > 1 else None
-        return Outcome(rule_key, winners, order, scores, tie_to)
+        rounds = []
+        if rule_key == "two_round":
+            first_round = (
+                rule.elimination_rounds_[0].rule_
+                if rule.elimination_rounds_
+                else rule.second_round_
+            )
+            for stage, round_rule in (
+                ("first_round", first_round),
+                ("runoff", rule.second_round_),
+            ):
+                round_scores = round_rule.gross_scores_
+                rounds.append(
+                    RoundResult(
+                        stage,
+                        [sorted(level) for level in round_rule.order_],
+                        {candidate: _fmt_score(score) for candidate, score in round_scores.items()},
+                    )
+                )
+        return Outcome(rule_key, winners, order, scores, tie_to, rounds=rounds)
     except Exception as e:  # whalrus can raise on exotic cases; never crash the bot
         return Outcome(rule_key, [], [], None, error=f"{type(e).__name__}: {e}")
 
