@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import pytest
 
 import bot
 from store import Store
@@ -38,6 +39,31 @@ def _election(store, **kwargs):
     return asyncio.run(store.create(**defaults))
 
 
+async def _suggest_option(store, election, channel, name, description=None):
+    message = MagicMock()
+    message.id = 700 + len(election.pending_options)
+    message.edit = AsyncMock()
+    message.embeds = [discord.Embed(title="Option submission")]
+    channel.send = AsyncMock(return_value=message)
+    channel.fetch_message = AsyncMock(return_value=message)
+    await bot.suggest.callback(
+        _interaction(201, channel), election.id, name, description
+    )
+    return channel.send.await_args.kwargs["view"].children[0].callback
+
+
+def _button_interaction(user_id, channel, submission_id):
+    interaction = _interaction(user_id, channel)
+    interaction.message = SimpleNamespace(
+        components=[
+            SimpleNamespace(
+                children=[SimpleNamespace(custom_id=f"option_accept:{submission_id}")]
+            )
+        ]
+    )
+    return interaction
+
+
 def test_proxy_commands_have_valid_descriptions():
     for command in (bot.proxy, bot.proxies):
         assert 1 <= len(command.description) <= 100
@@ -60,6 +86,35 @@ def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
     assert "200" not in election.procurations
     assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Beta", "Beta"]
     assert Store(store.path).get(election.id).procurations == {}
+
+
+@pytest.mark.parametrize("target", ["0", "300"])
+def test_proxy_rejects_changes_after_election_is_closed(tmp_path, monkeypatch, target):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="closed")
+    election.ballots = {"100": "Alpha", "200": "Alpha"}
+    election.procurations = {"200": "100"}
+    election.proxy_ballots = {"100": {"200": "Beta"}}
+    asyncio.run(store.save())
+    monkeypatch.setattr(bot, "store", store)
+
+    tally_before = bot.tally(election)
+    interaction = _interaction(200)
+    asyncio.run(bot.proxy.callback(interaction, election.id, target))
+
+    interaction.response.send_message.assert_awaited_once_with(
+        "This election is closed.", ephemeral=True
+    )
+    assert election.ballots == {"100": "Alpha", "200": "Alpha"}
+    assert election.procurations == {"200": "100"}
+    assert election.proxy_ballots == {"100": {"200": "Beta"}}
+    assert bot.tally(election) == tally_before
+
+    persisted = Store(store.path).get(election.id)
+    assert persisted.ballots == {"100": "Alpha", "200": "Alpha"}
+    assert persisted.procurations == {"200": "100"}
+    assert persisted.proxy_ballots == {"100": {"200": "Beta"}}
+    assert bot.tally(persisted) == tally_before
 
 
 def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(
@@ -288,3 +343,248 @@ def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
     response = interaction.response.send_message.await_args.args[0]
     assert response == "Rejected the option submission **Rejected idea**."
     assert "{option}" not in response
+
+
+def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, monkeypatch):
+    async def run_test():
+        store = Store(str(tmp_path / "elections.json"))
+        election = await store.create(
+            guild_id=1,
+            channel_id=10,
+            creator_id=99,
+            title="Concurrent suggestions",
+            rule_key="plurality",
+            ballot_kind="single",
+            candidates=[],
+            options={},
+            status="submitting",
+        )
+        monkeypatch.setattr(bot, "store", store)
+
+        channel = MagicMock()
+        messages = {}
+        next_message_id = iter((701, 702))
+
+        async def send_message(**kwargs):
+            message = MagicMock()
+            message.id = next(next_message_id)
+            message.embeds = [kwargs["embed"]]
+            message.edit = AsyncMock()
+            messages[message.id] = message
+            return message
+
+        channel.send = AsyncMock(side_effect=send_message)
+        channel.fetch_message = AsyncMock(side_effect=lambda message_id: messages[message_id])
+
+        original_save = store.save
+        saves_started = 0
+        both_saves_started = asyncio.Event()
+        allow_saves = asyncio.Event()
+
+        async def blocked_save():
+            nonlocal saves_started
+            saves_started += 1
+            if saves_started == 2:
+                both_saves_started.set()
+            await allow_saves.wait()
+            await original_save()
+
+        monkeypatch.setattr(store, "save", blocked_save)
+        first = asyncio.create_task(
+            bot.suggest.callback(
+                _interaction(201, channel), election.id, "First proposal", "First description"
+            )
+        )
+        second = asyncio.create_task(
+            bot.suggest.callback(
+                _interaction(202, channel), election.id, "Second proposal", "Second description"
+            )
+        )
+        await asyncio.wait_for(both_saves_started.wait(), timeout=1)
+        allow_saves.set()
+        await asyncio.gather(first, second)
+
+        sent = {
+            kwargs["embed"].title: kwargs
+            for kwargs in (call.kwargs for call in channel.send.await_args_list)
+        }
+        proposals = {proposal.name: proposal for proposal in election.pending_options}
+        assert set(sent) == {"Option Submission #1", "Option Submission #2"}
+        assert "First proposal" in sent["Option Submission #1"]["embed"].description
+        assert "First description" in sent["Option Submission #1"]["embed"].description
+        assert "Second proposal" in sent["Option Submission #2"]["embed"].description
+        assert "Second description" in sent["Option Submission #2"]["embed"].description
+
+        views = {
+            kwargs["embed"].title: kwargs["view"]
+            for kwargs in (call.kwargs for call in channel.send.await_args_list)
+        }
+        first_view = views["Option Submission #1"]
+        second_view = views["Option Submission #2"]
+        assert [button.custom_id for button in first_view.children] == [
+            f"option_accept:{proposals['First proposal'].id}",
+            f"option_reject:{proposals['First proposal'].id}",
+        ]
+        assert [button.custom_id for button in second_view.children] == [
+            f"option_accept:{proposals['Second proposal'].id}",
+            f"option_reject:{proposals['Second proposal'].id}",
+        ]
+
+        missing_id = _interaction(99, channel, manage_guild=True)
+        missing_id.message = SimpleNamespace(components=[])
+        await first_view.children[0].callback(missing_id)
+        assert "No pending option submission" in (
+            missing_id.response.send_message.await_args.args[0]
+        )
+        assert len(election.pending_options) == 2
+
+        first_accept = _interaction(99, channel, manage_guild=True)
+        first_accept.message = SimpleNamespace(
+            components=[SimpleNamespace(children=[SimpleNamespace(custom_id=first_view.children[0].custom_id)])]
+        )
+        second_reject = _interaction(99, channel, manage_guild=True)
+        second_reject.message = SimpleNamespace(
+            components=[SimpleNamespace(children=[SimpleNamespace(custom_id=second_view.children[1].custom_id)])]
+        )
+        monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+        await first_view.children[0].callback(first_accept)
+        await second_view.children[1].callback(second_reject)
+
+        assert election.candidates == ["First proposal"]
+        assert election.option_submitters == {"First proposal": "201"}
+        assert not election.pending_options
+        assert [
+            (proposal.name, proposal.review_status)
+            for proposal in election.option_submissions
+        ] == [("First proposal", "approved"), ("Second proposal", "rejected")]
+
+    asyncio.run(run_test())
+
+
+@pytest.mark.parametrize("approval_path", ["command", "button"])
+@pytest.mark.parametrize("candidate_count", [24, 25])
+def test_option_approval_enforces_limit_and_preserves_metadata(
+    tmp_path, monkeypatch, approval_path, candidate_count
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store,
+        status="submitting",
+        candidates=[f"Existing {index}" for index in range(candidate_count)],
+    )
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    async def run():
+        accept = await _suggest_option(store, election, channel, "New option", "Details")
+        proposal = election.pending_options[0]
+        interaction = (
+            _interaction(99, channel)
+            if approval_path == "command"
+            else _button_interaction(99, channel, proposal.id)
+        )
+        if approval_path == "command":
+            await bot.approve_option.callback(interaction, election.id, proposal.id)
+        else:
+            await accept(interaction)
+        return proposal, interaction
+
+    proposal, interaction = asyncio.run(run())
+    response = interaction.response.send_message.await_args.args[0]
+    if candidate_count == 25:
+        assert "maximum of 25" in response
+        assert len(election.candidates) == 25
+        assert election.option_submitters == {}
+        assert election.option_descriptions == {}
+        assert election.pending_options == [proposal]
+        assert proposal.review_status is None
+    else:
+        assert "approved" in response.lower()
+        assert len(election.candidates) == 25
+        assert election.candidates[-1] == "New option"
+        assert election.option_submitters == {"New option": "201"}
+        assert election.option_descriptions == {"New option": "Details"}
+        assert election.pending_options == []
+        assert (proposal.review_status, proposal.reviewed_by) == ("approved", "99")
+
+
+@pytest.mark.parametrize("approval_path", ["command", "button"])
+@pytest.mark.parametrize("failure", ["unauthorized", "wrong_status", "not_pending"])
+def test_option_approval_rejects_invalid_requests(
+    tmp_path, monkeypatch, approval_path, failure
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    async def run():
+        accept = await _suggest_option(store, election, channel, "New option")
+        proposal = election.pending_options[0]
+        if failure == "wrong_status":
+            election.status = "open"
+        elif failure == "not_pending":
+            election.pending_options.remove(proposal)
+        user_id = 300 if failure == "unauthorized" else 99
+        interaction = (
+            _interaction(user_id, channel)
+            if approval_path == "command"
+            else _button_interaction(user_id, channel, proposal.id)
+        )
+        if approval_path == "command":
+            await bot.approve_option.callback(interaction, election.id, proposal.id)
+        else:
+            await accept(interaction)
+        return proposal, interaction
+
+    proposal, interaction = asyncio.run(run())
+    assert election.candidates == ["Alpha", "Beta"]
+    assert election.option_submitters == {}
+    assert election.option_descriptions == {}
+    assert proposal.review_status is None
+    response = interaction.response.send_message.await_args.args[0]
+    assert response
+    if failure == "unauthorized":
+        assert "Only the creator" in response
+    elif failure == "wrong_status":
+        assert "before voting starts" in response
+    else:
+        assert "No pending option submission" in response
+
+
+def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store,
+        status="submitting",
+        candidates=[f"Existing {index}" for index in range(24)],
+    )
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    async def run():
+        await _suggest_option(store, election, channel, "First option")
+        await _suggest_option(store, election, channel, "Second option")
+        interactions = [_interaction(99, channel), _interaction(99, channel)]
+        await asyncio.gather(
+            bot.approve_option.callback(interactions[0], election.id, 1),
+            bot.approve_option.callback(interactions[1], election.id, 2),
+        )
+        return interactions
+
+    interactions = asyncio.run(run())
+    assert len(election.candidates) == 25
+    assert len(election.pending_options) == 1
+    assert sum(item.review_status == "approved" for item in election.option_submissions) == 1
+    assert sum(
+        "maximum of 25" in interaction.response.send_message.await_args.args[0]
+        for interaction in interactions
+    ) == 1
