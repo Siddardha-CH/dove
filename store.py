@@ -82,6 +82,7 @@ class Election:
     next_option_submission_id: int = 1
     candidate_users: dict[str, str] = field(default_factory=dict)
     ballots: dict[str, object] = field(default_factory=dict)
+    ballot_order: list[str] | None = None
     status: str = "open"
     public_ballots: bool = False
     message_id: int | None = None

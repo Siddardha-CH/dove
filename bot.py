@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import time
 
 import discord
@@ -922,6 +923,24 @@ def can_manage(interaction: discord.Interaction, e: Election) -> bool:
 # ============================================================================
 # Closing / tallying
 # ============================================================================
+def _ensure_ballot_order(e: Election) -> list[str]:
+    if e.ballot_order is None:
+        order = list(e.ballots)
+        secrets.SystemRandom().shuffle(order)
+        e.ballot_order = order
+        return order
+
+    order = [user_id for user_id in e.ballot_order if user_id in e.ballots]
+    included = set(order)
+    missing = [user_id for user_id in e.ballots if user_id not in included]
+    if missing:
+        secrets.SystemRandom().shuffle(missing)
+        order.extend(missing)
+    if order != e.ballot_order:
+        e.ballot_order = order
+    return order
+
+
 def _flatten_ballots(e: Election) -> list:
     """Flatten effective ballots, including votes cast through proxies."""
     return _get_proxy_effective_ballots(e)
@@ -974,6 +993,7 @@ async def close_election(bot: commands.Bot, e: Election):
     if not e.is_open:
         return
     e.status = "closed"
+    _ensure_ballot_order(e)
     await store.save()
     outcome = await asyncio.to_thread(tally, e)
     embed = results_embed(e, outcome)
@@ -2159,8 +2179,11 @@ async def ballots(interaction: discord.Interaction, election_id: int, identified
         )
 
     header = _t(e.guild_id, "Public ballots for election #{id}", id=e.id)
+    order = _ensure_ballot_order(e)
+    await store.save()
     lines = []
-    for i, (user_id, data) in enumerate(e.ballots.items(), 1):
+    for i, user_id in enumerate(order, 1):
+        data = e.ballots[user_id]
         # In dummy mode, data may be a list; show the last ballot
         if e.dummy and isinstance(data, list):
             data = data[-1] if data else None
