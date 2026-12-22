@@ -39,6 +39,31 @@ def _election(store, **kwargs):
     return asyncio.run(store.create(**defaults))
 
 
+async def _suggest_option(store, election, channel, name, description=None):
+    message = MagicMock()
+    message.id = 700 + len(election.pending_options)
+    message.edit = AsyncMock()
+    message.embeds = [discord.Embed(title="Option submission")]
+    channel.send = AsyncMock(return_value=message)
+    channel.fetch_message = AsyncMock(return_value=message)
+    await bot.suggest.callback(
+        _interaction(201, channel), election.id, name, description
+    )
+    return channel.send.await_args.kwargs["view"].children[0].callback
+
+
+def _button_interaction(user_id, channel, submission_id):
+    interaction = _interaction(user_id, channel)
+    interaction.message = SimpleNamespace(
+        components=[
+            SimpleNamespace(
+                children=[SimpleNamespace(custom_id=f"option_accept:{submission_id}")]
+            )
+        ]
+    )
+    return interaction
+
+
 def test_proxy_commands_have_valid_descriptions():
     for command in (bot.proxy, bot.proxies):
         assert 1 <= len(command.description) <= 100
@@ -405,3 +430,133 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
         ] == [("First proposal", "approved"), ("Second proposal", "rejected")]
 
     asyncio.run(run_test())
+
+
+@pytest.mark.parametrize("approval_path", ["command", "button"])
+@pytest.mark.parametrize("candidate_count", [24, 25])
+def test_option_approval_enforces_limit_and_preserves_metadata(
+    tmp_path, monkeypatch, approval_path, candidate_count
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store,
+        status="submitting",
+        candidates=[f"Existing {index}" for index in range(candidate_count)],
+    )
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    async def run():
+        accept = await _suggest_option(store, election, channel, "New option", "Details")
+        proposal = election.pending_options[0]
+        interaction = (
+            _interaction(99, channel)
+            if approval_path == "command"
+            else _button_interaction(99, channel, proposal.id)
+        )
+        if approval_path == "command":
+            await bot.approve_option.callback(interaction, election.id, proposal.id)
+        else:
+            await accept(interaction)
+        return proposal, interaction
+
+    proposal, interaction = asyncio.run(run())
+    response = interaction.response.send_message.await_args.args[0]
+    if candidate_count == 25:
+        assert "maximum of 25" in response
+        assert len(election.candidates) == 25
+        assert election.option_submitters == {}
+        assert election.option_descriptions == {}
+        assert election.pending_options == [proposal]
+        assert proposal.review_status is None
+    else:
+        assert "approved" in response.lower()
+        assert len(election.candidates) == 25
+        assert election.candidates[-1] == "New option"
+        assert election.option_submitters == {"New option": "201"}
+        assert election.option_descriptions == {"New option": "Details"}
+        assert election.pending_options == []
+        assert (proposal.review_status, proposal.reviewed_by) == ("approved", "99")
+
+
+@pytest.mark.parametrize("approval_path", ["command", "button"])
+@pytest.mark.parametrize("failure", ["unauthorized", "wrong_status", "not_pending"])
+def test_option_approval_rejects_invalid_requests(
+    tmp_path, monkeypatch, approval_path, failure
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    async def run():
+        accept = await _suggest_option(store, election, channel, "New option")
+        proposal = election.pending_options[0]
+        if failure == "wrong_status":
+            election.status = "open"
+        elif failure == "not_pending":
+            election.pending_options.remove(proposal)
+        user_id = 300 if failure == "unauthorized" else 99
+        interaction = (
+            _interaction(user_id, channel)
+            if approval_path == "command"
+            else _button_interaction(user_id, channel, proposal.id)
+        )
+        if approval_path == "command":
+            await bot.approve_option.callback(interaction, election.id, proposal.id)
+        else:
+            await accept(interaction)
+        return proposal, interaction
+
+    proposal, interaction = asyncio.run(run())
+    assert election.candidates == ["Alpha", "Beta"]
+    assert election.option_submitters == {}
+    assert election.option_descriptions == {}
+    assert proposal.review_status is None
+    response = interaction.response.send_message.await_args.args[0]
+    assert response
+    if failure == "unauthorized":
+        assert "Only the creator" in response
+    elif failure == "wrong_status":
+        assert "before voting starts" in response
+    else:
+        assert "No pending option submission" in response
+
+
+def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store,
+        status="submitting",
+        candidates=[f"Existing {index}" for index in range(24)],
+    )
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    async def run():
+        await _suggest_option(store, election, channel, "First option")
+        await _suggest_option(store, election, channel, "Second option")
+        interactions = [_interaction(99, channel), _interaction(99, channel)]
+        await asyncio.gather(
+            bot.approve_option.callback(interactions[0], election.id, 1),
+            bot.approve_option.callback(interactions[1], election.id, 2),
+        )
+        return interactions
+
+    interactions = asyncio.run(run())
+    assert len(election.candidates) == 25
+    assert len(election.pending_options) == 1
+    assert sum(item.review_status == "approved" for item in election.option_submissions) == 1
+    assert sum(
+        "maximum of 25" in interaction.response.send_message.await_args.args[0]
+        for interaction in interactions
+    ) == 1
+
