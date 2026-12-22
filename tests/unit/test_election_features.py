@@ -262,6 +262,52 @@ def test_dummy_election_retains_every_ballot(tmp_path, monkeypatch):
     assert persisted.ballots == {"100": ["Alpha", "Beta"]}
 
 
+def test_dummy_proxy_ranking_counts_one_ballot_with_tiers(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, dummy=True, ballot_kind="ranking")
+    election.procurations = {"200": "100"}
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+    ranking = [["Alpha"], ["Beta"]]
+
+    assert asyncio.run(
+        bot._save_ballot(_interaction(100), election, ranking, ballot_owner="200")
+    )
+
+    assert bot._get_proxy_effective_ballots(election) == [ranking]
+
+
+def test_dummy_direct_ranking_ballots_remain_independent(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, dummy=True, ballot_kind="ranking")
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+    first_ranking = [["Alpha"], ["Beta"]]
+    second_ranking = [["Beta"], ["Alpha"]]
+
+    asyncio.run(bot._save_ballot(_interaction(100), election, first_ranking))
+    asyncio.run(bot._save_ballot(_interaction(100), election, second_ranking))
+
+    assert bot._get_proxy_effective_ballots(election) == [
+        first_ranking,
+        second_ranking,
+    ]
+
+
+def test_dummy_legacy_proxy_counts_each_stored_ballot(tmp_path):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, dummy=True, ballot_kind="ranking")
+    first_ranking = [["Alpha"], ["Beta"]]
+    second_ranking = [["Beta"], ["Alpha"]]
+    election.ballots = {"200": [first_ranking, second_ranking]}
+    election.procurations = {"200": "100"}
+
+    assert bot._get_proxy_effective_ballots(election) == [
+        first_ranking,
+        second_ranking,
+    ]
+
+
 def test_two_round_results_embed_shows_both_tallies(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(

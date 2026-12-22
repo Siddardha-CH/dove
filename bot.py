@@ -1053,19 +1053,17 @@ def effective_ballots(e: Election) -> list[tuple[str, object]]:
     for voter, data in e.ballots.items():
         if voter in delegated:
             continue
-        if e.dummy and isinstance(data, list):
-            result.extend((voter, ballot) for ballot in data)
-        else:
-            result.append((voter, data))
+        result.extend((voter, ballot) for ballot in _expand_dummy_ballots(e, data))
 
     for holder, delegated_ballots in getattr(e, "proxy_ballots", {}).items():
         for giver, data in delegated_ballots.items():
             if e.procurations.get(giver) != holder:
                 continue
-            if e.dummy and isinstance(data, list):
-                result.extend((giver, ballot) for ballot in data)
-            else:
-                result.append((giver, data))
+            if e.dummy and isinstance(data, list) and not data:
+                continue
+            # Proxy payloads are already one delegated ballot. A ranked ballot
+            # is list-shaped, so do not split its tiers into separate ballots.
+            result.append((giver, data))
 
     # Legacy assignments and ballots cast before proxy_ballots existed keep
     # the giver's own ballot as its delegated ballot.
@@ -1075,11 +1073,19 @@ def effective_ballots(e: Election) -> list[tuple[str, object]]:
         data = e.ballots.get(giver)
         if data is None:
             continue
-        if e.dummy and isinstance(data, list):
-            result.extend((giver, ballot) for ballot in data)
-        else:
-            result.append((giver, data))
+        result.extend((giver, ballot) for ballot in _expand_dummy_ballots(e, data))
     return result
+
+
+def _expand_dummy_ballots(e: Election, data: object) -> list:
+    if not e.dummy or not isinstance(data, list):
+        return [data]
+    if e.ballot_kind == "ranking" and data and all(
+        isinstance(tier, list) and all(isinstance(candidate, str) for candidate in tier)
+        for tier in data
+    ):
+        return [data]
+    return data
 
 
 def _get_proxy_effective_ballots(e: Election) -> list:
