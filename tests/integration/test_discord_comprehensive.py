@@ -625,7 +625,7 @@ async def _run_comprehensive(token, guild_id, database_path):
             optsub_creator,
             title="Option submission test",
             rule=ballot_bot.app_commands.Choice(name="Plurality", value="plurality"),
-            candidates=None,
+            candidates="Existing option, Another existing option",
             open_submissions=True,
             k=None,
             points=None,
@@ -652,13 +652,19 @@ async def _run_comprehensive(token, guild_id, database_path):
             optsub_id,
             submission.id,
         )
+        assert optsub_election.candidates == [
+            "Existing option",
+            "Another existing option",
+            "New option",
+        ]
 
         # Check option_info shows description
         await ballot_bot.start.callback(
             _SmokeInteraction(client, channel, guild_id, 70001), optsub_id
         )
+        assert optsub_election.status == "open"
         info_interaction = _SmokeInteraction(client, channel, guild_id, 70003)
-        await ballot_bot.option_info.callback(info_interaction, optsub_id, 2)
+        await ballot_bot.option_info.callback(info_interaction, optsub_id, 3)
         assert (
             "Detailed description here"
             in info_interaction.response.original_message.embeds[0].description
