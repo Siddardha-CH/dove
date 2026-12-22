@@ -586,21 +586,6 @@ async def _save_ballot(
     return True
 
 
-def _proxy_target(e: Election, user_id: str) -> str | None:
-    """Resolve a user's delegation chain, returning None for invalid cycles."""
-    seen = {user_id}
-    target = e.procurations.get(user_id)
-    while target is not None:
-        if target in seen:
-            return None
-        seen.add(target)
-        next_target = e.procurations.get(target)
-        if next_target is None:
-            return target
-        target = next_target
-    return user_id
-
-
 def describe_ballot(e: Election, data) -> str:
     k = e.ballot_kind
     if k in ("single", "veto"):
@@ -949,13 +934,7 @@ class MyBallotButton(
                 _t(interaction.guild_id, "Election not found."), ephemeral=True
             )
         user_id = str(interaction.user.id)
-        owner = _proxy_target(e, user_id)
-        data = e.ballots.get(owner) if owner else None
-        if user_id in e.procurations:
-            holder = e.procurations[user_id]
-            data = e.proxy_ballots.get(holder, {}).get(user_id)
-            if data is None:
-                data = e.ballots.get(holder)
+        data = effective_ballot_for(e, user_id)
         # In dummy mode, data may be a list of ballots; show the last one
         if e.dummy and isinstance(data, list):
             data = data[-1] if data else None
@@ -1205,6 +1184,18 @@ def effective_ballots(e: Election) -> list[tuple[str, object]]:
             continue
         result.extend((giver, ballot) for ballot in _expand_dummy_ballots(e, data))
     return result
+
+
+def effective_ballot_for(e: Election, voter_id: str) -> object | None:
+    """Return the most recent ballot attributed to a voter in the effective ballot set."""
+    return next(
+        (
+            ballot
+            for voter, ballot in reversed(effective_ballots(e))
+            if voter == voter_id
+        ),
+        None,
+    )
 
 
 def _expand_dummy_ballots(e: Election, data: object) -> list:

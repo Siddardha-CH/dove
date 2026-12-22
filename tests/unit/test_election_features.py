@@ -476,18 +476,45 @@ def test_proxy_voter_can_review_delegated_ballot_and_must_revoke_before_voting(
 ):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store)
-    election.ballots["100"] = "Beta"
+    election.ballots["100"] = "Alpha"
     election.procurations["200"] = "100"
+    election.proxy_ballots["100"] = {"200": "Beta"}
     monkeypatch.setattr(bot, "store", store)
 
     interaction = _interaction(200)
     asyncio.run(bot.MyBallotButton(election.id).callback(interaction))
     assert "Your proxy's ballot" in interaction.response.send_message.await_args.args[0]
     assert "Beta" in interaction.response.send_message.await_args.args[0]
+    assert bot.effective_ballot_for(election, "200") == "Beta"
 
     interaction = _interaction(200)
     asyncio.run(bot.VoteButton(election.id).callback(interaction))
     assert "Revoke your proxy" in interaction.response.send_message.await_args.args[0]
+
+
+def test_my_ballot_uses_only_the_voters_effective_proxy_ballot(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.ballots = {"100": "Alpha"}
+    election.procurations = {"200": "100"}
+    monkeypatch.setattr(bot, "store", store)
+
+    interaction = _interaction(200)
+    asyncio.run(bot.MyBallotButton(election.id).callback(interaction))
+    assert interaction.response.send_message.await_args.args[0] == "You haven't voted yet."
+    assert bot.effective_ballot_for(election, "200") is None
+
+    election.ballots["200"] = "Beta"
+    interaction = _interaction(200)
+    asyncio.run(bot.MyBallotButton(election.id).callback(interaction))
+    assert "Beta" in interaction.response.send_message.await_args.args[0]
+    assert bot.effective_ballot_for(election, "200") == "Beta"
+
+    election.proxy_ballots["100"] = {"200": "Alpha"}
+    interaction = _interaction(200)
+    asyncio.run(bot.MyBallotButton(election.id).callback(interaction))
+    assert "Alpha" in interaction.response.send_message.await_args.args[0]
+    assert bot.effective_ballot_for(election, "200") == "Alpha"
 
 
 def test_option_recap_retains_review_history_after_proposal_messages_are_cleared(
