@@ -80,6 +80,53 @@ def test_create_election_keeps_open_submission_options_pending(tmp_path):
     assert election.closes_at is None
 
 
+@pytest.mark.parametrize(
+    ("points", "message"),
+    [
+        (None, "needs the `points` option"),
+        ("5,three,1", "whole numbers"),
+        ("1,3", "non-negative and non-increasing"),
+    ],
+)
+def test_create_open_positional_election_rejects_invalid_points(tmp_path, points, message):
+    store = Store(str(tmp_path / "elections.json"))
+
+    with pytest.raises(voting.BallotError, match=message):
+        create(
+            store,
+            guild_id=1,
+            channel_id=2,
+            creator_id=3,
+            title="Community choices",
+            rule_key="positional",
+            candidates="Alpha, Beta",
+            open_submissions=True,
+            points=points,
+        )
+
+    assert store.elections == {}
+
+
+def test_create_open_positional_election_defers_candidate_count_check(tmp_path):
+    store = Store(str(tmp_path / "elections.json"))
+    election = create(
+        store,
+        guild_id=1,
+        channel_id=2,
+        creator_id=3,
+        title="Community choices",
+        rule_key="positional",
+        candidates="Alpha, Beta",
+        open_submissions=True,
+        points="5,3,1",
+    )
+
+    with pytest.raises(voting.BallotError, match="More point values than candidates"):
+        services.start_election(election)
+
+    assert election.status == "submitting"
+
+
 def test_create_election_can_be_created_without_starting(tmp_path):
     store = Store(str(tmp_path / "elections.db"))
 

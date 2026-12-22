@@ -261,3 +261,29 @@ def test_option_recap_retains_review_history_after_proposal_messages_are_cleared
     poller_recap = poller_interaction.response.send_message.await_args.args[0]
     assert "<@201>" in poller_recap and "<@202>" in poller_recap
     assert "A member" not in poller_recap
+
+
+def test_start_preserves_proposal_messages_when_rule_validation_fails(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store,
+        rule_key="positional",
+        ballot_kind="ranking",
+        status="submitting",
+        options={"pending_points": "5,3,1"},
+        proposal_message_ids=[701],
+    )
+    channel = MagicMock()
+    channel.fetch_message = AsyncMock()
+    monkeypatch.setattr(bot, "store", store)
+
+    interaction = _interaction(99, channel)
+    asyncio.run(bot.start.callback(interaction, election.id))
+
+    assert election.status == "submitting"
+    assert election.proposal_message_ids == [701]
+    channel.fetch_message.assert_not_awaited()
+    persisted = Store(store.path).get(election.id)
+    assert persisted.status == "submitting"
+    assert persisted.proposal_message_ids == [701]
+    assert "More point values than candidates" in interaction.response.send_message.await_args.args[0]
