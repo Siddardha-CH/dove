@@ -30,6 +30,7 @@ GREY = 0x697586
 
 store = Store(os.environ.get("BALLOTBOT_DB", "elections.json"))
 _option_approval_locks: dict[int, asyncio.Lock] = {}
+_close_locks: dict[int, asyncio.Lock] = {}
 
 
 def _t(guild_id: int | None, text: str, **values) -> str:
@@ -103,7 +104,9 @@ def poll_embed(e: Election) -> discord.Embed:
     color = (
         GOLD
         if e.status in ("submitting", "nominating", "scheduled", "draft")
-        else COLOR if e.is_open else GREY
+        else COLOR
+        if e.is_open
+        else GREY
     )
     em = discord.Embed(title=e.title, color=color, description=_instructions(e))
     candidate_fields: list[list[str]] = []
@@ -379,9 +382,7 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
         em, chart_label, chart_lines, _t(e.guild_id, "Results visualization (continued)")
     )
     em.add_field(name=_t(e.guild_id, "Rule"), value=_rule_label(spec, e.guild_id), inline=True)
-    em.add_field(
-        name=_t(e.guild_id, "Ballots"), value=str(len(effective_ballots(e))), inline=True
-    )
+    em.add_field(name=_t(e.guild_id, "Ballots"), value=str(len(effective_ballots(e))), inline=True)
     em.add_field(
         name=_t(e.guild_id, "Ballot publication"),
         value=_t(
@@ -405,9 +406,7 @@ def _result_pages(embed: discord.Embed, guild_id: int | None) -> list[discord.Em
         and len(embed.title or "") <= 256
         and len(embed.description or "") <= 4096
         and len(embed.footer.text or "") <= 2048
-        and all(
-            len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields
-        )
+        and all(len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields)
     ):
         return [embed]
 
@@ -446,7 +445,11 @@ def _result_pages(embed: discord.Embed, guild_id: int | None) -> list[discord.Em
         if current:
             chunks.append(current)
         fields.extend(
-            (name if index == 0 else f"{name[:240]}{_t(guild_id, ' (continued)')}", value, field.inline)
+            (
+                name if index == 0 else f"{name[:240]}{_t(guild_id, ' (continued)')}",
+                value,
+                field.inline,
+            )
             for index, value in enumerate(chunks)
         )
 
@@ -763,9 +766,7 @@ class ProxyBallotView(discord.ui.View):
         self.include_own = include_own
         self.giver_labels = giver_labels or {}
         self.page = 0
-        self.select = discord.ui.Select(
-            placeholder=_t(e.guild_id, "Choose which ballot to cast")
-        )
+        self.select = discord.ui.Select(placeholder=_t(e.guild_id, "Choose which ballot to cast"))
         self.select.callback = self.on_select
         self.add_item(self.select)
         self.previous_button = discord.ui.Button(
@@ -1113,9 +1114,7 @@ async def _review_option(
         return await interaction.response.send_message(
             _t(interaction.guild_id, "Election not found."), ephemeral=True
         )
-    proposal, error = await _apply_option_review(
-        interaction, e, submission_id, accept=accept
-    )
+    proposal, error = await _apply_option_review(interaction, e, submission_id, accept=accept)
     if error:
         return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
@@ -1212,11 +1211,7 @@ def effective_ballots(e: Election) -> list[tuple[str, object]]:
 def effective_ballot_for(e: Election, voter_id: str) -> object | None:
     """Return the most recent ballot attributed to a voter in the effective ballot set."""
     return next(
-        (
-            ballot
-            for voter, ballot in reversed(effective_ballots(e))
-            if voter == voter_id
-        ),
+        (ballot for voter, ballot in reversed(effective_ballots(e)) if voter == voter_id),
         None,
     )
 
@@ -1224,9 +1219,13 @@ def effective_ballot_for(e: Election, voter_id: str) -> object | None:
 def _expand_dummy_ballots(e: Election, data: object) -> list:
     if not e.dummy or not isinstance(data, list):
         return [data]
-    if e.ballot_kind == "ranking" and data and all(
-        isinstance(tier, list) and all(isinstance(candidate, str) for candidate in tier)
-        for tier in data
+    if (
+        e.ballot_kind == "ranking"
+        and data
+        and all(
+            isinstance(tier, list) and all(isinstance(candidate, str) for candidate in tier)
+            for tier in data
+        )
     ):
         return [data]
     return data
@@ -1248,18 +1247,20 @@ def tally(e: Election) -> v.Outcome:
 
 
 async def close_election(bot: commands.Bot, e: Election):
-    if not e.is_open:
-        return
-    e.status = "closed"
-    refresh_task = _refresh_tasks.pop(e.id, None)
-    if refresh_task is not None and refresh_task is not asyncio.current_task():
-        refresh_task.cancel()
-        await asyncio.gather(refresh_task, return_exceptions=True)
-    _ensure_ballot_order(e)
-    await store.save()
-    outcome = await asyncio.to_thread(tally, e)
-    await _refresh_poll_message(bot, e)
-    await _publish_results(bot, e, outcome)
+    lock = _close_locks.setdefault(e.id, asyncio.Lock())
+    async with lock:
+        if not e.is_open:
+            return
+        e.status = "closed"
+        refresh_task = _refresh_tasks.pop(e.id, None)
+        if refresh_task is not None and refresh_task is not asyncio.current_task():
+            refresh_task.cancel()
+            await asyncio.gather(refresh_task, return_exceptions=True)
+        _ensure_ballot_order(e)
+        await store.save()
+        outcome = await asyncio.to_thread(tally, e)
+        await _refresh_poll_message(bot, e)
+        await _publish_results(bot, e, outcome)
 
 
 # ============================================================================
@@ -1502,11 +1503,7 @@ async def suggest(
     )
 
 
-
-
-async def _update_submission_message(
-    bot: commands.Bot, e: Election, proposal: OptionSubmission
-):
+async def _update_submission_message(bot: commands.Bot, e: Election, proposal: OptionSubmission):
     if not proposal.message_id:
         return
     try:
@@ -1592,9 +1589,7 @@ async def approve_option(interaction: discord.Interaction, election_id: int, sub
     e = await _get(interaction, election_id)
     if not e:
         return
-    proposal, error = await _apply_option_review(
-        interaction, e, submission_id, accept=True
-    )
+    proposal, error = await _apply_option_review(interaction, e, submission_id, accept=True)
     if error:
         return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
@@ -1620,9 +1615,7 @@ async def reject_option(interaction: discord.Interaction, election_id: int, subm
     e = await _get(interaction, election_id)
     if not e:
         return
-    proposal, error = await _apply_option_review(
-        interaction, e, submission_id, accept=False
-    )
+    proposal, error = await _apply_option_review(interaction, e, submission_id, accept=False)
     if error:
         return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
@@ -1801,9 +1794,7 @@ async def candidates(interaction: discord.Interaction, election_id: int):
         await interaction.followup.send(chunk, ephemeral=True)
 
 
-@election.command(
-    name="start", description="Start an election / Lancer une élection"
-)
+@election.command(name="start", description="Start an election / Lancer une élection")
 @app_commands.describe(election_id="The election number / Numéro indiqué dans le sondage")
 async def start(interaction: discord.Interaction, election_id: int):
     e = await _get(interaction, election_id)
@@ -1825,7 +1816,9 @@ async def start(interaction: discord.Interaction, election_id: int):
         await interaction.response.defer(ephemeral=True)
         await store.save()
         await _refresh_poll_message(interaction.client, e)
-        return await interaction.followup.send(_t(e.guild_id, "Voting has started."), ephemeral=True)
+        return await interaction.followup.send(
+            _t(e.guild_id, "Voting has started."), ephemeral=True
+        )
     if e.status not in ("submitting", "nominating"):
         return await interaction.response.send_message(
             _t(e.guild_id, "This election is not waiting to start."), ephemeral=True
@@ -1900,9 +1893,7 @@ async def close(interaction: discord.Interaction, election_id: int):
         )
     if e.status in ("submitting", "nominating", "draft", "scheduled"):
         return await interaction.response.send_message(
-            _t(
-                e.guild_id, "Voting has not started yet; use `/election start` when ready."
-            ),
+            _t(e.guild_id, "Voting has not started yet; use `/election start` when ready."),
             ephemeral=True,
         )
     if not e.is_open:
@@ -2093,9 +2084,7 @@ async def proxies(interaction: discord.Interaction, election_id: int):
     if current:
         chunks.append(current)
     await interaction.response.send_message(
-        _t(e.guild_id, "Proxy assignments for election #{id}:", id=e.id)
-        + "\n"
-        + chunks[0],
+        _t(e.guild_id, "Proxy assignments for election #{id}:", id=e.id) + "\n" + chunks[0],
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
