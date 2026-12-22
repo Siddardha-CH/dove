@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 
 import bot
-from store import Store
+from store import OptionSubmission, Store
 
 
 def _interaction(user_id, channel=None, *, manage_guild=False):
@@ -261,3 +261,115 @@ def test_option_recap_retains_review_history_after_proposal_messages_are_cleared
     poller_recap = poller_interaction.response.send_message.await_args.args[0]
     assert "<@201>" in poller_recap and "<@202>" in poller_recap
     assert "A member" not in poller_recap
+
+
+def test_option_review_buttons_parse_persistent_custom_ids(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    monkeypatch.setattr(bot, "store", store)
+
+    for button_type, action in (
+        (bot.AcceptOptionButton, "accept"),
+        (bot.RejectOptionButton, "reject"),
+    ):
+        custom_id = f"option:{action}:{election.id}:17"
+        match = button_type(election.id, 17).template.fullmatch(custom_id)
+        assert match is not None
+        button = asyncio.run(button_type.from_custom_id(None, None, match))
+        assert button.election_id == election.id
+        assert button.submission_id == 17
+        assert button.item.custom_id == custom_id
+
+    persistent_view = discord.ui.View(timeout=None)
+    persistent_view.add_item(bot.AcceptOptionButton(election.id, 17))
+    persistent_view.add_item(bot.RejectOptionButton(election.id, 17))
+    assert persistent_view.is_persistent()
+
+
+def test_setup_hook_registers_option_review_dynamic_items(monkeypatch):
+    monkeypatch.delenv("DEV_GUILD_ID", raising=False)
+    ballot_bot = bot.BallotBot()
+    registered = MagicMock()
+    ballot_bot.add_dynamic_items = registered
+    ballot_bot.tree.sync = AsyncMock(return_value=[])
+    ballot_bot.auto_close.start = MagicMock()
+
+    asyncio.run(ballot_bot.setup_hook())
+
+    assert registered.call_args.args == (
+        bot.VoteButton,
+        bot.MyBallotButton,
+        bot.CloseButton,
+        bot.AcceptOptionButton,
+        bot.RejectOptionButton,
+    )
+
+
+def test_option_review_buttons_after_restart_only_change_encoded_submission(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    first = OptionSubmission(1, "First proposal", "First description", "201")
+    second = OptionSubmission(2, "Second proposal", "Second description", "202")
+    election.pending_options.extend((first, second))
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(store, "save", AsyncMock())
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    refresh_poll = AsyncMock()
+    monkeypatch.setattr(bot, "_refresh_poll_message", refresh_poll)
+
+    accept_id = bot.AcceptOptionButton(election.id, 1).template.fullmatch(
+        f"option:accept:{election.id}:1"
+    )
+    accept = asyncio.run(bot.AcceptOptionButton.from_custom_id(None, None, accept_id))
+    asyncio.run(accept.callback(_interaction(99)))
+
+    assert election.candidates == ["Alpha", "Beta", "First proposal"]
+    assert election.pending_options == [second]
+    assert first.review_status == "approved"
+    assert first.reviewed_by == "99"
+    assert election.option_submitters == {"First proposal": "201"}
+    assert election.option_descriptions == {"First proposal": "First description"}
+    refresh_poll.assert_awaited_once()
+
+    reject_id = bot.RejectOptionButton(election.id, 2).template.fullmatch(
+        f"option:reject:{election.id}:2"
+    )
+    reject = asyncio.run(bot.RejectOptionButton.from_custom_id(None, None, reject_id))
+    asyncio.run(reject.callback(_interaction(99)))
+
+    assert election.candidates == ["Alpha", "Beta", "First proposal"]
+    assert not election.pending_options
+    assert second.review_status == "rejected"
+    assert second.reviewed_by == "99"
+    assert refresh_poll.await_count == 1
+
+
+def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    proposal = OptionSubmission(1, "Proposal", "", "201")
+    election.pending_options.append(proposal)
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(store, "save", AsyncMock())
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+
+    unauthorized = _interaction(201)
+    asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(unauthorized))
+    assert election.pending_options == [proposal]
+    assert "Only the poller" in unauthorized.response.send_message.await_args.args[0]
+
+    stale = _interaction(99)
+    asyncio.run(bot.RejectOptionButton(election.id, 999).callback(stale))
+    assert election.pending_options == [proposal]
+    assert "Option submission not found." in stale.response.send_message.await_args.args[0]
+
+    wrong_guild = _interaction(99)
+    wrong_guild.guild_id = 2
+    asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(wrong_guild))
+    assert election.pending_options == [proposal]
+    assert "Election not found." in wrong_guild.response.send_message.await_args.args[0]
