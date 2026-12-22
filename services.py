@@ -74,6 +74,7 @@ async def create_election(
 
     if open_submissions:
         names = v.parse_candidates(candidates) if candidates else []
+        build_rule_options(spec, 25, k, points, max_grade)
         options = {
             "pending_k": k,
             "pending_points": points,

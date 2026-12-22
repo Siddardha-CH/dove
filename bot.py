@@ -1825,6 +1825,13 @@ async def start(interaction: discord.Interaction, election_id: int):
             _t(e.guild_id, "At least two candidates are required before voting can start."),
             ephemeral=True,
         )
+    try:
+        services.start_election(e)
+    except v.BallotError as err:
+        return await interaction.response.send_message(
+            f"❌ {i18n.ballot_error(err, i18n.language_for(store, e.guild_id))}", ephemeral=True
+        )
+    await interaction.response.defer(ephemeral=True)
     # Wipe proposition messages from the chat, but keep data in memory
     for msg_id in e.proposal_message_ids:
         try:
@@ -1836,14 +1843,6 @@ async def start(interaction: discord.Interaction, election_id: int):
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             pass  # Message already deleted or inaccessible
     e.proposal_message_ids = []
-    await store.save()
-    try:
-        services.start_election(e)
-    except v.BallotError as err:
-        return await interaction.response.send_message(
-            f"❌ {i18n.ballot_error(err, i18n.language_for(store, e.guild_id))}", ephemeral=True
-        )
-    await interaction.response.defer(ephemeral=True)
     await store.save()
     await _refresh_poll_message(interaction.client, e)
     await interaction.followup.send(_t(e.guild_id, "Voting has started."), ephemeral=True)
