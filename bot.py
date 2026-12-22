@@ -30,6 +30,7 @@ GREY = 0x697586
 
 store = Store(os.environ.get("BALLOTBOT_DB", "elections.json"))
 _option_approval_locks: dict[int, asyncio.Lock] = {}
+_close_locks: dict[int, asyncio.Lock] = {}
 
 
 def _t(guild_id: int | None, text: str, **values) -> str:
@@ -1246,18 +1247,20 @@ def tally(e: Election) -> v.Outcome:
 
 
 async def close_election(bot: commands.Bot, e: Election):
-    if not e.is_open:
-        return
-    e.status = "closed"
-    refresh_task = _refresh_tasks.pop(e.id, None)
-    if refresh_task is not None and refresh_task is not asyncio.current_task():
-        refresh_task.cancel()
-        await asyncio.gather(refresh_task, return_exceptions=True)
-    _ensure_ballot_order(e)
-    await store.save()
-    outcome = await asyncio.to_thread(tally, e)
-    await _refresh_poll_message(bot, e)
-    await _publish_results(bot, e, outcome)
+    lock = _close_locks.setdefault(e.id, asyncio.Lock())
+    async with lock:
+        if not e.is_open:
+            return
+        e.status = "closed"
+        refresh_task = _refresh_tasks.pop(e.id, None)
+        if refresh_task is not None and refresh_task is not asyncio.current_task():
+            refresh_task.cancel()
+            await asyncio.gather(refresh_task, return_exceptions=True)
+        _ensure_ballot_order(e)
+        await store.save()
+        outcome = await asyncio.to_thread(tally, e)
+        await _refresh_poll_message(bot, e)
+        await _publish_results(bot, e, outcome)
 
 
 # ============================================================================
