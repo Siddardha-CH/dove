@@ -44,7 +44,29 @@ def last_text(i):
     return c.args[0] if c.args else c.kwargs.get("content", "")
 
 
+def test_ranking_modal_prefills_numeric_rankings():
+    long_candidates = [
+        f"Option {i:02} " + "x" * (60 - len(f"Option {i:02} ")) for i in range(25)
+    ]
+    cases = [
+        (long_candidates, [[candidate] for candidate in long_candidates]),
+        (["Alpha", "Beta", "Gamma"], [["Beta"], ["Alpha", "Gamma"]]),
+        (["A", "B", "C"], [["B"], ["A"], ["C"]]),
+    ]
+    for candidates, ranking in cases:
+        election = SimpleNamespace(id=1, guild_id=1, title="Test", candidates=candidates)
+        modal = B.RankingModal(election, ranking)
+        default = modal.field.default
+
+        assert len(default) <= modal.field.max_length
+        assert v.parse_ranking(default, candidates) == ranking
+
+    original_name_default = " > ".join(" = ".join(level) for level in cases[0][1])
+    assert len(original_name_default) == 1572
+
+
 async def main():
+    test_ranking_modal_prefills_numeric_rankings()
     ch = ["Memphis", "Nashville", "Chattanooga", "Knoxville"]
     # ---------- ranking election (IRV)
     e = await B.store.create(

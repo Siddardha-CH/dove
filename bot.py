@@ -687,7 +687,7 @@ class RankingModal(discord.ui.Modal):
         super().__init__(title=_t(e.guild_id, "Rank: {title}", title=e.title)[:45])
         self.election_id = e.id
         self.ballot_owner = ballot_owner
-        default = describe_plain_ranking(current) if current else ""
+        default = describe_plain_ranking(current, e.candidates) if current else ""
         self.field = discord.ui.TextInput(
             label=_t(e.guild_id, "Preference order; = for ties")[:45],
             style=discord.TextStyle.paragraph,
@@ -755,8 +755,9 @@ class GradesModal(discord.ui.Modal):
             )
 
 
-def describe_plain_ranking(ranking) -> str:
-    return " > ".join(" = ".join(level) for level in ranking)
+def describe_plain_ranking(ranking, candidates) -> str:
+    numbers = {candidate: str(i + 1) for i, candidate in enumerate(candidates)}
+    return " > ".join(" = ".join(numbers[candidate] for candidate in level) for level in ranking)
 
 
 # ---- persistent buttons (survive restarts via DynamicItem) -----------------
