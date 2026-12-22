@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 import os
+import secrets
 import time
 
 import discord
@@ -1040,6 +1042,40 @@ async def _review_option(
 # ============================================================================
 # Closing / tallying
 # ============================================================================
+def _effective_ballot_order_keys(ballots: list[tuple[str, object]]) -> list[str]:
+    counts: dict[str, int] = {}
+    for voter, _ in ballots:
+        counts[voter] = counts.get(voter, 0) + 1
+    occurrences: dict[str, int] = {}
+    keys = []
+    for voter, _ in ballots:
+        occurrence = occurrences.get(voter, 0)
+        occurrences[voter] = occurrence + 1
+        if counts[voter] == 1:
+            keys.append(voter)
+        else:
+            keys.append(json.dumps(["effective-ballot", voter, occurrence]))
+    return keys
+
+
+def _ensure_ballot_order(e: Election) -> list[str]:
+    keys = _effective_ballot_order_keys(effective_ballots(e))
+    if e.ballot_order is None:
+        secrets.SystemRandom().shuffle(keys)
+        e.ballot_order = keys
+        return keys
+
+    order = [key for key in e.ballot_order if key in keys]
+    included = set(order)
+    missing = [key for key in keys if key not in included]
+    if missing:
+        secrets.SystemRandom().shuffle(missing)
+        order.extend(missing)
+    if order != e.ballot_order:
+        e.ballot_order = order
+    return order
+
+
 def _flatten_ballots(e: Election) -> list:
     """Flatten effective ballots, including votes cast through proxies."""
     return _get_proxy_effective_ballots(e)
@@ -1107,6 +1143,7 @@ async def close_election(bot: commands.Bot, e: Election):
     if not e.is_open:
         return
     e.status = "closed"
+    _ensure_ballot_order(e)
     await store.save()
     outcome = await asyncio.to_thread(tally, e)
     embed = results_embed(e, outcome)
@@ -2145,8 +2182,12 @@ async def ballots(interaction: discord.Interaction, election_id: int, identified
         )
 
     header = _t(e.guild_id, "Public ballots for election #{id}", id=e.id)
+    order = _ensure_ballot_order(e)
+    await store.save()
     lines = []
-    for i, (user_id, data) in enumerate(ballots, 1):
+    by_key = dict(zip(_effective_ballot_order_keys(ballots), ballots))
+    for i, key in enumerate(order, 1):
+        user_id, data = by_key[key]
         identity = f"<@{user_id}> — " if identified else ""
         lines.append(
             f"**{_t(e.guild_id, 'Ballot number {number}', number=i)}** — "
