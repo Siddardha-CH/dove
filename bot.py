@@ -136,7 +136,9 @@ def poll_embed(e: Election) -> discord.Embed:
         f"[{_t(e.guild_id, 'Wikipedia')}]({spec.wikipedia_url})",
         inline=False,
     )
-    footer = _t(e.guild_id, "Poll #{id} • Ballots: {count}", id=e.id, count=len(e.ballots))
+    footer = _t(
+        e.guild_id, "Poll #{id} • Ballots: {count}", id=e.id, count=len(effective_ballots(e))
+    )
     if e.closes_at and e.is_open:
         em.add_field(name=_t(e.guild_id, "Closes"), value=f"<t:{int(e.closes_at)}:R>", inline=True)
     if e.starts_at and e.status == "scheduled":
@@ -365,7 +367,9 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
         em, chart_label, chart_lines, _t(e.guild_id, "Results visualization (continued)")
     )
     em.add_field(name=_t(e.guild_id, "Rule"), value=_rule_label(spec, e.guild_id), inline=True)
-    em.add_field(name=_t(e.guild_id, "Ballots"), value=str(len(e.ballots)), inline=True)
+    em.add_field(
+        name=_t(e.guild_id, "Ballots"), value=str(len(effective_ballots(e))), inline=True
+    )
     em.add_field(
         name=_t(e.guild_id, "Ballot publication"),
         value=_t(
@@ -1041,27 +1045,27 @@ def _flatten_ballots(e: Election) -> list:
     return _get_proxy_effective_ballots(e)
 
 
-def _get_proxy_effective_ballots(e: Election) -> list:
-    """Count independent ballots: one for the voter and one for each proxy delegation."""
-    result: list = []
+def effective_ballots(e: Election) -> list[tuple[str, object]]:
+    """Return each counted ballot with the voter identity it belongs to."""
+    result: list[tuple[str, object]] = []
     delegated = set(e.procurations)
 
     for voter, data in e.ballots.items():
         if voter in delegated:
             continue
         if e.dummy and isinstance(data, list):
-            result.extend(data)
+            result.extend((voter, ballot) for ballot in data)
         else:
-            result.append(data)
+            result.append((voter, data))
 
     for holder, delegated_ballots in getattr(e, "proxy_ballots", {}).items():
         for giver, data in delegated_ballots.items():
             if e.procurations.get(giver) != holder:
                 continue
             if e.dummy and isinstance(data, list):
-                result.extend(data)
+                result.extend((giver, ballot) for ballot in data)
             else:
-                result.append(data)
+                result.append((giver, data))
 
     # Legacy assignments and ballots cast before proxy_ballots existed keep
     # the giver's own ballot as its delegated ballot.
@@ -1072,15 +1076,24 @@ def _get_proxy_effective_ballots(e: Election) -> list:
         if data is None:
             continue
         if e.dummy and isinstance(data, list):
-            result.extend(data)
+            result.extend((giver, ballot) for ballot in data)
         else:
-            result.append(data)
+            result.append((giver, data))
     return result
+
+
+def _get_proxy_effective_ballots(e: Election) -> list:
+    """Return ballot data for each voter represented in the effective ballot set."""
+    return [data for _, data in effective_ballots(e)]
 
 
 def tally(e: Election) -> v.Outcome:
     return v.evaluate(
-        e.rule_key, e.ballot_kind, _get_proxy_effective_ballots(e), e.candidates, e.options
+        e.rule_key,
+        e.ballot_kind,
+        [data for _, data in effective_ballots(e)],
+        e.candidates,
+        e.options,
     )
 
 
@@ -1579,7 +1592,7 @@ async def describe_option(
             ),
             ephemeral=True,
         )
-    if e.ballots:
+    if effective_ballots(e):
         return await interaction.response.send_message(
             _t(e.guild_id, "Option descriptions cannot be changed after votes have been cast."),
             ephemeral=True,
@@ -1783,7 +1796,8 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
     outcome = await asyncio.to_thread(tally, e)
     embeds = [results_embed(e, outcome)]
     if compare:
-        if not e.ballots:
+        ballots = effective_ballots(e)
+        if not ballots:
             embeds.append(
                 discord.Embed(
                     description=_t(e.guild_id, "There are no ballots to compare."), color=GREY
@@ -1801,7 +1815,9 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
                 )
             )
         else:
-            res = await asyncio.to_thread(v.compare_rankings, _flatten_ballots(e), e.candidates)
+            res = await asyncio.to_thread(
+                v.compare_rankings, [data for _, data in ballots], e.candidates
+            )
             embeds.append(compare_embed(e, res))
     await interaction.followup.send(embeds=embeds)
 
@@ -1959,7 +1975,7 @@ async def list_(interaction: discord.Interaction):
     }
     lines = [
         f"{icon[e.status]} **#{e.id}** — {e.title[:60]} · {_rule_label(v.RULES[e.rule_key], e.guild_id)} · "
-        f"{len(e.ballots)} {_t(e.guild_id, 'Ballots').lower()}"
+        f"{len(effective_ballots(e))} {_t(e.guild_id, 'Ballots').lower()}"
         for e in items
     ]
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
@@ -2116,17 +2132,15 @@ async def ballots(interaction: discord.Interaction, election_id: int, identified
             _t(e.guild_id, "Ballots can only be released after the election is closed."),
             ephemeral=True,
         )
-    if not e.ballots:
+    ballots = effective_ballots(e)
+    if not ballots:
         return await interaction.response.send_message(
             _t(e.guild_id, "No ballots were cast."), ephemeral=True
         )
 
     header = _t(e.guild_id, "Public ballots for election #{id}", id=e.id)
     lines = []
-    for i, (user_id, data) in enumerate(e.ballots.items(), 1):
-        # In dummy mode, data may be a list; show the last ballot
-        if e.dummy and isinstance(data, list):
-            data = data[-1] if data else None
+    for i, (user_id, data) in enumerate(ballots, 1):
         identity = f"<@{user_id}> — " if identified else ""
         lines.append(
             f"**{_t(e.guild_id, 'Ballot number {number}', number=i)}** — "
