@@ -53,6 +53,117 @@ class _TrackedBallots(dict):
         super().update(*args, **kwargs)
 
 
+class _TrackedProxyBallots(dict):
+    """Track changes to nested proxy_ballots dict: {holder: {giver: ballot}}."""
+    def __init__(self, values, changed):
+        super().__init__(values)
+        self._changed = changed
+
+    def _tracked_inner(self, holder):
+        """Return a tracked inner dict for a holder."""
+        inner = super().get(holder)
+        if inner is None:
+            inner = {}
+            super().__setitem__(holder, inner)
+        # Wrap the inner dict if not already wrapped
+        if not hasattr(inner, '_holder'):
+            inner = _TrackedInnerProxyBallots(inner, holder, self._changed)
+            super().__setitem__(holder, inner)
+        return inner
+
+    def __setitem__(self, holder, inner_dict):
+        # Replace entire inner dict for a holder
+        if not isinstance(inner_dict, _TrackedInnerProxyBallots):
+            inner_dict = _TrackedInnerProxyBallots(inner_dict, holder, self._changed)
+        super().__setitem__(holder, inner_dict)
+
+    def __getitem__(self, holder):
+        return self._tracked_inner(holder)
+
+    def setdefault(self, holder, default=None):
+        if holder not in self:
+            if default is None:
+                default = {}
+            if not isinstance(default, _TrackedInnerProxyBallots):
+                default = _TrackedInnerProxyBallots(default, holder, self._changed)
+            super().__setitem__(holder, default)
+        return self[holder]
+
+    def clear(self):
+        for holder in list(self):
+            inner = super().__getitem__(holder)
+            for giver in list(inner):
+                self._changed((holder, giver))
+        super().clear()
+
+    def pop(self, holder, *default):
+        if holder in self:
+            inner = super().__getitem__(holder)
+            for giver in list(inner):
+                self._changed((holder, giver))
+        return super().pop(holder, *default)
+
+    def popitem(self):
+        if not self:
+            raise KeyError("popitem(): dictionary is empty")
+        holder = next(reversed(self))
+        inner = super().__getitem__(holder)
+        for giver in list(inner):
+            self._changed((holder, giver))
+        return super().popitem()
+
+    def update(self, *args, **kwargs):
+        for holder, inner_dict in dict(*args, **kwargs).items():
+            if holder in self:
+                inner = super().__getitem__(holder)
+                for giver in list(inner):
+                    self._changed((holder, giver))
+            self[holder] = inner_dict
+
+
+class _TrackedInnerProxyBallots(dict):
+    """Track changes to inner proxy_ballots dict: {giver: ballot}."""
+    def __init__(self, values, holder, changed):
+        super().__init__(values)
+        self._holder = holder
+        self._changed = changed
+
+    def __setitem__(self, giver, value):
+        self._changed((self._holder, giver))
+        super().__setitem__(giver, value)
+
+    def __delitem__(self, giver):
+        self._changed((self._holder, giver))
+        super().__delitem__(giver)
+
+    def clear(self):
+        for giver in list(self):
+            self._changed((self._holder, giver))
+        super().clear()
+
+    def pop(self, giver, *default):
+        if giver in self:
+            self._changed((self._holder, giver))
+        return super().pop(giver, *default)
+
+    def popitem(self):
+        if not self:
+            raise KeyError("popitem(): dictionary is empty")
+        giver = next(reversed(self))
+        self._changed((self._holder, giver))
+        return super().popitem()
+
+    def setdefault(self, giver, default=None):
+        if giver not in self:
+            self._changed((self._holder, giver))
+        return super().setdefault(giver, default)
+
+    def update(self, *args, **kwargs):
+        for giver in dict(*args, **kwargs):
+            self._changed((self._holder, giver))
+        super().update(*args, **kwargs)
+
+
 @dataclass
 class OptionSubmission:
     id: int
@@ -92,13 +203,21 @@ class Election:
     proposal_message_ids: list[int] = field(default_factory=list)
     dummy: bool = False
     procurations: dict[str, str] = field(default_factory=dict)
-    proxy_ballots: dict[str, dict[str, object]] = field(default_factory=dict)
+    proxy_ballots: _TrackedProxyBallots = field(
+        default_factory=lambda: _TrackedProxyBallots({}, lambda _: None)
+    )
     _dirty_ballots: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+    _dirty_proxy_ballots: set[tuple[int, str]] = field(
+        default_factory=set, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self):
         object.__setattr__(self, "_dirty_ballots", set())
+        object.__setattr__(self, "ballots", _TrackedBallots(self.ballots, self._dirty_ballots.add))
         object.__setattr__(
-            self, "ballots", _TrackedBallots(self.ballots, self._dirty_ballots.add)
+            self,
+            "proxy_ballots",
+            _TrackedProxyBallots(self.proxy_ballots, self._dirty_proxy_ballots.add),
         )
 
     def __setattr__(self, name, value):
@@ -107,6 +226,16 @@ class Election:
             tracked = _TrackedBallots(value, self._dirty_ballots.add)
             for key in previous.keys() | tracked.keys():
                 self._dirty_ballots.add(key)
+            value = tracked
+        if name == "proxy_ballots" and hasattr(self, "_dirty_proxy_ballots"):
+            previous = getattr(self, "proxy_ballots", {})
+            tracked = _TrackedProxyBallots(value, self._dirty_proxy_ballots.add)
+            for holder in previous:
+                for giver in previous[holder]:
+                    self._dirty_proxy_ballots.add((holder, giver))
+            for holder in tracked:
+                for giver in tracked[holder]:
+                    self._dirty_proxy_ballots.add((holder, giver))
             value = tracked
         object.__setattr__(self, name, value)
 
@@ -184,13 +313,11 @@ class Store:
     def _metadata(election: Election) -> str:
         return json.dumps(
             {
-                item.name: [
-                    asdict(submission) for submission in getattr(election, item.name)
-                ]
+                item.name: [asdict(submission) for submission in getattr(election, item.name)]
                 if item.name in ("pending_options", "option_submissions")
                 else getattr(election, item.name)
                 for item in fields(election)
-                if item.name not in ("ballots", "_dirty_ballots")
+                if item.name not in ("ballots", "_dirty_ballots", "_dirty_proxy_ballots")
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -247,8 +374,7 @@ class Store:
             data = json.loads(metadata)
             data["ballots"] = ballot_rows.get(election_id, {})
             submissions = [
-                OptionSubmission(**submission)
-                for submission in data.get("option_submissions", [])
+                OptionSubmission(**submission) for submission in data.get("option_submissions", [])
             ]
             by_id = {submission.id: submission for submission in submissions}
             pending = []
@@ -303,9 +429,7 @@ class Store:
                     changed_metadata,
                     ballots,
                     next_id if next_id != self._next_id_cache else None,
-                    guild_settings
-                    if guild_settings != self._guild_settings_cache
-                    else None,
+                    guild_settings if guild_settings != self._guild_settings_cache else None,
                 )
             except Exception:
                 for election_id, user_ids in dirty.items():
@@ -328,11 +452,7 @@ class Store:
                 )
                 connection.executemany(
                     "DELETE FROM ballots WHERE election_id = ? AND user_id = ?",
-                    [
-                        key
-                        for key, ballot in ballots.items()
-                        if ballot is None
-                    ],
+                    [key for key, ballot in ballots.items() if ballot is None],
                 )
                 connection.executemany(
                     "INSERT INTO ballots (election_id, user_id, ballot) VALUES (?, ?, ?) "
