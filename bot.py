@@ -907,6 +907,56 @@ class CloseButton(
         await interaction.followup.send(_t(e.guild_id, "Poll closed."), ephemeral=True)
 
 
+class AcceptOptionButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"^option:accept:(?P<election_id>[0-9]+):(?P<submission_id>[0-9]+)$",
+):
+    def __init__(self, election_id: int, submission_id: int):
+        e = store.get(election_id)
+        super().__init__(
+            discord.ui.Button(
+                label=_t(e.guild_id, "Accept") if e else "Accept",
+                style=discord.ButtonStyle.success,
+                emoji="✅",
+                custom_id=f"option:accept:{election_id}:{submission_id}",
+            )
+        )
+        self.election_id = election_id
+        self.submission_id = submission_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["election_id"]), int(match["submission_id"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        await _review_option(interaction, self.election_id, self.submission_id, accept=True)
+
+
+class RejectOptionButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"^option:reject:(?P<election_id>[0-9]+):(?P<submission_id>[0-9]+)$",
+):
+    def __init__(self, election_id: int, submission_id: int):
+        e = store.get(election_id)
+        super().__init__(
+            discord.ui.Button(
+                label=_t(e.guild_id, "Reject") if e else "Reject",
+                style=discord.ButtonStyle.danger,
+                emoji="❌",
+                custom_id=f"option:reject:{election_id}:{submission_id}",
+            )
+        )
+        self.election_id = election_id
+        self.submission_id = submission_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["election_id"]), int(match["submission_id"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        await _review_option(interaction, self.election_id, self.submission_id, accept=False)
+
+
 def poll_view(e: Election) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(VoteButton(e.id))
@@ -918,6 +968,69 @@ def poll_view(e: Election) -> discord.ui.View:
 def can_manage(interaction: discord.Interaction, e: Election) -> bool:
     perms = interaction.permissions if hasattr(interaction, "permissions") else None
     return interaction.user.id == e.creator_id or bool(perms and perms.manage_guild)
+
+
+async def _apply_option_review(
+    interaction: discord.Interaction,
+    e: Election,
+    submission_id: int,
+    *,
+    accept: bool,
+) -> tuple[OptionSubmission | None, str | None]:
+    lock = _option_approval_locks.setdefault(e.id, asyncio.Lock())
+    async with lock:
+        if not can_manage(interaction, e):
+            return None, _t(
+                e.guild_id, "Only the creator or someone with **Manage Server** can do that."
+            )
+        if e.status not in ("submitting", "nominating"):
+            return None, _t(e.guild_id, "Options can only be reviewed before voting starts.")
+        proposal = next((item for item in e.pending_options if item.id == submission_id), None)
+        if proposal is None:
+            return None, _t(e.guild_id, "No pending option submission with that number.")
+        if accept and len(e.candidates) >= 25:
+            return None, _t(e.guild_id, "This election already has the maximum of 25 options.")
+
+        if accept:
+            e.candidates.append(proposal.name)
+            e.option_submitters[proposal.name] = proposal.user_id
+            if proposal.description:
+                e.option_descriptions[proposal.name] = proposal.description
+        e.pending_options.remove(proposal)
+        proposal.review_status = "approved" if accept else "rejected"
+        proposal.reviewed_by = str(interaction.user.id)
+        await store.save()
+    return proposal, None
+
+
+async def _review_option(
+    interaction: discord.Interaction, election_id: int, submission_id: int, *, accept: bool
+):
+    e = store.get(election_id, interaction.guild_id)
+    if not e:
+        return await interaction.response.send_message(
+            _t(interaction.guild_id, "Election not found."), ephemeral=True
+        )
+    proposal, error = await _apply_option_review(
+        interaction, e, submission_id, accept=accept
+    )
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await _update_submission_message(interaction.client, e, proposal)
+    if accept:
+        await _refresh_poll_message(interaction.client, e)
+        return await interaction.response.send_message(
+            _t(
+                e.guild_id,
+                "Option **{option}** approved and added to the ballot.",
+                option=proposal.name,
+            ),
+            ephemeral=True,
+        )
+    await interaction.response.send_message(
+        _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
+        ephemeral=True,
+    )
 
 
 # ============================================================================
@@ -989,7 +1102,13 @@ class BallotBot(commands.Bot):
         super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default())
 
     async def setup_hook(self):
-        self.add_dynamic_items(VoteButton, MyBallotButton, CloseButton)
+        self.add_dynamic_items(
+            VoteButton,
+            MyBallotButton,
+            CloseButton,
+            AcceptOptionButton,
+            RejectOptionButton,
+        )
         dev_guild = os.environ.get("DEV_GUILD_ID")  # instant command sync while developing
         if dev_guild:
             try:
@@ -1189,119 +1308,10 @@ async def suggest(
     )
     em.set_footer(text=_t(e.guild_id, "Election #{id}", id=e.id))
 
-    # Create Accept/Reject buttons - only actionable by poller/admin
+    # Create persistent Accept/Reject buttons - only actionable by poller/admin
     view = discord.ui.View(timeout=None)
-
-    async def reject_callback(interaction: discord.Interaction):
-        if not can_manage(interaction, e):
-            return await interaction.response.send_message(
-                _t(
-                    e.guild_id,
-                    "Only the poller or someone with **Manage Server** can do that.",
-                ),
-                ephemeral=True,
-            )
-        # Extract submission ID from the button's custom_id
-        proposal_id_str = None
-        try:
-            components = interaction.message.components
-            if components:
-                for row in components:
-                    for item in row.children:
-                        if (
-                            hasattr(item, "custom_id")
-                            and item.custom_id
-                            and "option_reject:" in item.custom_id
-                        ):
-                            proposal_id_str = item.custom_id.split(":", 1)[1]
-                            break
-                    if proposal_id_str:
-                        break
-        except Exception:
-            pass
-        try:
-            proposal_id = int(proposal_id_str) if proposal_id_str else None
-        except ValueError:
-            proposal_id = None
-        proposal = (
-            next((item for item in e.pending_options if item.id == proposal_id), None)
-            if proposal_id
-            else None
-        )
-        if proposal is None:
-            return await interaction.response.send_message(
-                _t(e.guild_id, "Option submission not found."), ephemeral=True
-            )
-        e.pending_options.remove(proposal)
-        proposal.review_status = "rejected"
-        proposal.reviewed_by = str(interaction.user.id)
-        await store.save()
-        await _update_submission_message(interaction.client, e, proposal)
-        await interaction.response.send_message(
-            _t(
-                e.guild_id,
-                "Rejected the option submission **{option}**.",
-                option=proposal.name,
-            ),
-            ephemeral=True,
-        )
-
-    async def accept_callback(interaction: discord.Interaction):
-        # Extract submission ID from the button's custom_id
-        proposal_id_str = None
-        try:
-            components = interaction.message.components
-            if components:
-                for row in components:
-                    for item in row.children:
-                        if (
-                            hasattr(item, "custom_id")
-                            and item.custom_id
-                            and "option_accept:" in item.custom_id
-                        ):
-                            proposal_id_str = item.custom_id.split(":", 1)[1]
-                            break
-                    if proposal_id_str:
-                        break
-        except Exception:
-            pass
-        try:
-            proposal_id = int(proposal_id_str) if proposal_id_str else None
-        except ValueError:
-            proposal_id = None
-        proposal, error = await _approve_option(interaction, e, proposal_id)
-        if error:
-            return await interaction.response.send_message(error, ephemeral=True)
-        await _update_submission_message(interaction.client, e, proposal)
-        # Refresh the poll message
-        await _refresh_poll_message(interaction.client, e)
-        await interaction.response.send_message(
-            _t(
-                e.guild_id,
-                "Option **{option}** approved and added to the ballot.",
-                option=proposal.name,
-            ),
-            ephemeral=True,
-        )
-
-    btn_accept = discord.ui.Button(
-        label=_t(e.guild_id, "Accept"),
-        style=discord.ButtonStyle.success,
-        emoji="✅",
-        custom_id=f"option_accept:{proposal.id}",
-    )
-    btn_accept.callback = accept_callback
-
-    btn_reject = discord.ui.Button(
-        label=_t(e.guild_id, "Reject"),
-        style=discord.ButtonStyle.danger,
-        emoji="❌",
-        custom_id=f"option_reject:{proposal.id}",
-    )
-    btn_reject.callback = reject_callback
-
-    view.add_item(btn_accept)
-    view.add_item(btn_reject)
+    view.add_item(AcceptOptionButton(e.id, proposal.id))
+    view.add_item(RejectOptionButton(e.id, proposal.id))
 
     # Post to the channel
     channel = interaction.client.get_channel(
@@ -1324,32 +1334,6 @@ async def suggest(
     )
 
 
-async def _approve_option(
-    interaction: discord.Interaction, e: Election, submission_id: int | None
-) -> tuple[OptionSubmission | None, str | None]:
-    lock = _option_approval_locks.setdefault(e.id, asyncio.Lock())
-    async with lock:
-        if not can_manage(interaction, e):
-            return None, _t(
-                e.guild_id, "Only the creator or someone with **Manage Server** can do that."
-            )
-        if e.status not in ("submitting", "nominating"):
-            return None, _t(e.guild_id, "Options can only be approved before voting starts.")
-        proposal = next((item for item in e.pending_options if item.id == submission_id), None)
-        if proposal is None:
-            return None, _t(e.guild_id, "No pending option submission with that number.")
-        if len(e.candidates) >= 25:
-            return None, _t(e.guild_id, "This election already has the maximum of 25 options.")
-
-        e.candidates.append(proposal.name)
-        e.option_submitters[proposal.name] = proposal.user_id
-        if proposal.description:
-            e.option_descriptions[proposal.name] = proposal.description
-        e.pending_options.remove(proposal)
-        proposal.review_status = "approved"
-        proposal.reviewed_by = str(interaction.user.id)
-        await store.save()
-    return proposal, None
 
 
 async def _update_submission_message(
@@ -1440,7 +1424,9 @@ async def approve_option(interaction: discord.Interaction, election_id: int, sub
     e = await _get(interaction, election_id)
     if not e:
         return
-    proposal, error = await _approve_option(interaction, e, submission_id)
+    proposal, error = await _apply_option_review(
+        interaction, e, submission_id, accept=True
+    )
     if error:
         return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
@@ -1466,24 +1452,11 @@ async def reject_option(interaction: discord.Interaction, election_id: int, subm
     e = await _get(interaction, election_id)
     if not e:
         return
-    if not can_manage(interaction, e):
-        return await interaction.response.send_message(
-            _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
-            ephemeral=True,
-        )
-    if e.status not in ("submitting", "nominating"):
-        return await interaction.response.send_message(
-            _t(e.guild_id, "Options can only be rejected before voting starts."), ephemeral=True
-        )
-    proposal = next((item for item in e.pending_options if item.id == submission_id), None)
-    if proposal is None:
-        return await interaction.response.send_message(
-            _t(e.guild_id, "No pending option submission with that number."), ephemeral=True
-        )
-    e.pending_options.remove(proposal)
-    proposal.review_status = "rejected"
-    proposal.reviewed_by = str(interaction.user.id)
-    await store.save()
+    proposal, error = await _apply_option_review(
+        interaction, e, submission_id, accept=False
+    )
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
     await interaction.response.send_message(
         _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
