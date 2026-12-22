@@ -75,6 +75,25 @@ class _SmokeInteraction:
         return self.response.original_message
 
 
+async def _retry_async(func, max_attempts=3, base_delay=2.0, *args, **kwargs):
+    """Retry an async function with exponential backoff."""
+    for attempt in range(max_attempts):
+        try:
+            return await func(*args, **kwargs)
+        except (
+            RuntimeError,
+            discord.HTTPException,
+            discord.ConnectionClosed,
+            asyncio.TimeoutError,
+        ) as exc:
+            if attempt < max_attempts - 1:
+                delay = base_delay * (2**attempt)
+                print(f"Attempt {attempt + 1} failed: {exc}. Retrying in {delay}s...")
+                await asyncio.sleep(delay)
+            else:
+                raise
+
+
 async def _run_smoke(token, guild_id, database_path):
     os.environ["BALLOTBOT_DB"] = database_path
     os.environ["DEV_GUILD_ID"] = str(guild_id)
@@ -87,18 +106,9 @@ async def _run_smoke(token, guild_id, database_path):
     channel = None
     messages = []
     try:
-        try:
-            await client.login(token)
-        except discord.LoginFailure as exc:
-            pytest.skip(f"Invalid Discord token: {exc}")
-        except (RuntimeError, discord.HTTPException) as exc:
-            pytest.skip(f"Discord connection failed (likely invalid token or network issue): {exc}")
-
+        await _retry_async(client.login, token=token)
         gateway = asyncio.create_task(client.connect(reconnect=False))
-        try:
-            await asyncio.wait_for(client.wait_until_ready(), timeout=45)
-        except (asyncio.TimeoutError, RuntimeError) as exc:
-            pytest.skip(f"Discord gateway connection failed: {exc}")
+        await _retry_async(client.wait_until_ready, timeout=45)
         guild = client.get_guild(guild_id)
         assert guild is not None, f"Bot is not connected to test guild {guild_id}."
 
