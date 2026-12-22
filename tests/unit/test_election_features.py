@@ -406,7 +406,9 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
         missing_id = _interaction(99, channel, manage_guild=True)
         missing_id.message = SimpleNamespace(components=[])
         await first_view.children[0].callback(missing_id)
-        assert "not found" in missing_id.response.send_message.await_args.args[0]
+        assert "No pending option submission" in (
+            missing_id.response.send_message.await_args.args[0]
+        )
         assert len(election.pending_options) == 2
 
         first_accept = _interaction(99, channel, manage_guild=True)
