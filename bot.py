@@ -1238,7 +1238,11 @@ async def suggest(
         await store.save()
         await _update_submission_message(interaction.client, e, proposal)
         await interaction.response.send_message(
-            _t(e.guild_id, "Rejected the option submission **{option}**."),
+            _t(
+                e.guild_id,
+                "Rejected the option submission **{option}**.",
+                option=proposal.name,
+            ),
             ephemeral=True,
         )
 
