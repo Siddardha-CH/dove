@@ -1175,10 +1175,10 @@ async def suggest(
     # Post anonymized submission embed to the channel
     # Build the embed with anonymized submitter
     em = discord.Embed(
-        title=_t(e.guild_id, "Option Submission #{id}", id=e.pending_options[-1].id),
-        description=f"**{e.pending_options[-1].name}**\n"
+        title=_t(e.guild_id, "Option Submission #{id}", id=proposal.id),
+        description=f"**{proposal.name}**\n"
         f"{_t(e.guild_id, 'Description:')} "
-        f"{e.pending_options[-1].description or _t(e.guild_id, '*no description*')}",
+        f"{proposal.description or _t(e.guild_id, '*no description*')}",
         color=0x23395B,
     )
     em.add_field(
@@ -1218,10 +1218,10 @@ async def suggest(
                         break
         except Exception:
             pass
-        # Fall back to looking at the last pending option if we can't extract the ID
-        if proposal_id_str is None:
-            proposal_id_str = str(e.pending_options[-1].id) if e.pending_options else None
-        proposal_id = int(proposal_id_str) if proposal_id_str else None
+        try:
+            proposal_id = int(proposal_id_str) if proposal_id_str else None
+        except ValueError:
+            proposal_id = None
         proposal = (
             next((item for item in e.pending_options if item.id == proposal_id), None)
             if proposal_id
@@ -1268,10 +1268,10 @@ async def suggest(
                         break
         except Exception:
             pass
-        # Fall back to looking at the last pending option if we can't extract the ID
-        if proposal_id_str is None:
-            proposal_id_str = str(e.pending_options[-1].id) if e.pending_options else None
-        proposal_id = int(proposal_id_str) if proposal_id_str else None
+        try:
+            proposal_id = int(proposal_id_str) if proposal_id_str else None
+        except ValueError:
+            proposal_id = None
         proposal = (
             next((item for item in e.pending_options if item.id == proposal_id), None)
             if proposal_id
@@ -1302,12 +1302,11 @@ async def suggest(
             ephemeral=True,
         )
 
-    submission_id = e.pending_options[-1].id if e.pending_options else 0
     btn_accept = discord.ui.Button(
         label=_t(e.guild_id, "Accept"),
         style=discord.ButtonStyle.success,
         emoji="✅",
-        custom_id=f"option_accept:{submission_id}",
+        custom_id=f"option_accept:{proposal.id}",
     )
     btn_accept.callback = accept_callback
 
@@ -1315,7 +1314,7 @@ async def suggest(
         label=_t(e.guild_id, "Reject"),
         style=discord.ButtonStyle.danger,
         emoji="❌",
-        custom_id=f"option_reject:{submission_id}",
+        custom_id=f"option_reject:{proposal.id}",
     )
     btn_reject.callback = reject_callback
 

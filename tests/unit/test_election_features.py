@@ -261,3 +261,117 @@ def test_option_recap_retains_review_history_after_proposal_messages_are_cleared
     poller_recap = poller_interaction.response.send_message.await_args.args[0]
     assert "<@201>" in poller_recap and "<@202>" in poller_recap
     assert "A member" not in poller_recap
+
+
+def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, monkeypatch):
+    async def run_test():
+        store = Store(str(tmp_path / "elections.json"))
+        election = await store.create(
+            guild_id=1,
+            channel_id=10,
+            creator_id=99,
+            title="Concurrent suggestions",
+            rule_key="plurality",
+            ballot_kind="single",
+            candidates=[],
+            options={},
+            status="submitting",
+        )
+        monkeypatch.setattr(bot, "store", store)
+
+        channel = MagicMock()
+        messages = {}
+        next_message_id = iter((701, 702))
+
+        async def send_message(**kwargs):
+            message = MagicMock()
+            message.id = next(next_message_id)
+            message.embeds = [kwargs["embed"]]
+            message.edit = AsyncMock()
+            messages[message.id] = message
+            return message
+
+        channel.send = AsyncMock(side_effect=send_message)
+        channel.fetch_message = AsyncMock(side_effect=lambda message_id: messages[message_id])
+
+        original_save = store.save
+        saves_started = 0
+        both_saves_started = asyncio.Event()
+        allow_saves = asyncio.Event()
+
+        async def blocked_save():
+            nonlocal saves_started
+            saves_started += 1
+            if saves_started == 2:
+                both_saves_started.set()
+            await allow_saves.wait()
+            await original_save()
+
+        monkeypatch.setattr(store, "save", blocked_save)
+        first = asyncio.create_task(
+            bot.suggest.callback(
+                _interaction(201, channel), election.id, "First proposal", "First description"
+            )
+        )
+        second = asyncio.create_task(
+            bot.suggest.callback(
+                _interaction(202, channel), election.id, "Second proposal", "Second description"
+            )
+        )
+        await asyncio.wait_for(both_saves_started.wait(), timeout=1)
+        allow_saves.set()
+        await asyncio.gather(first, second)
+
+        sent = {
+            kwargs["embed"].title: kwargs
+            for kwargs in (call.kwargs for call in channel.send.await_args_list)
+        }
+        proposals = {proposal.name: proposal for proposal in election.pending_options}
+        assert set(sent) == {"Option Submission #1", "Option Submission #2"}
+        assert "First proposal" in sent["Option Submission #1"]["embed"].description
+        assert "First description" in sent["Option Submission #1"]["embed"].description
+        assert "Second proposal" in sent["Option Submission #2"]["embed"].description
+        assert "Second description" in sent["Option Submission #2"]["embed"].description
+
+        views = {
+            kwargs["embed"].title: kwargs["view"]
+            for kwargs in (call.kwargs for call in channel.send.await_args_list)
+        }
+        first_view = views["Option Submission #1"]
+        second_view = views["Option Submission #2"]
+        assert [button.custom_id for button in first_view.children] == [
+            f"option_accept:{proposals['First proposal'].id}",
+            f"option_reject:{proposals['First proposal'].id}",
+        ]
+        assert [button.custom_id for button in second_view.children] == [
+            f"option_accept:{proposals['Second proposal'].id}",
+            f"option_reject:{proposals['Second proposal'].id}",
+        ]
+
+        missing_id = _interaction(99, channel, manage_guild=True)
+        missing_id.message = SimpleNamespace(components=[])
+        await first_view.children[0].callback(missing_id)
+        assert "not found" in missing_id.response.send_message.await_args.args[0]
+        assert len(election.pending_options) == 2
+
+        first_accept = _interaction(99, channel, manage_guild=True)
+        first_accept.message = SimpleNamespace(
+            components=[SimpleNamespace(children=[SimpleNamespace(custom_id=first_view.children[0].custom_id)])]
+        )
+        second_reject = _interaction(99, channel, manage_guild=True)
+        second_reject.message = SimpleNamespace(
+            components=[SimpleNamespace(children=[SimpleNamespace(custom_id=second_view.children[1].custom_id)])]
+        )
+        monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+        await first_view.children[0].callback(first_accept)
+        await second_view.children[1].callback(second_reject)
+
+        assert election.candidates == ["First proposal"]
+        assert election.option_submitters == {"First proposal": "201"}
+        assert not election.pending_options
+        assert [
+            (proposal.name, proposal.review_status)
+            for proposal in election.option_submissions
+        ] == [("First proposal", "approved"), ("Second proposal", "rejected")]
+
+    asyncio.run(run_test())
