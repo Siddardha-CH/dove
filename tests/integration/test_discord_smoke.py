@@ -386,7 +386,17 @@ async def _run_smoke(token, guild_id, database_path):
             await ballot_bot.close.callback(mode_close, mode_election_id)
             assert mode_election.status == "closed"
             mode_final = await channel.fetch_message(mode_poll.id)
-            assert len(mode_final.embeds) == 2
+            assert len(mode_final.embeds) == 1
+            assert mode_final.components == []
+            result_messages = [
+                message
+                async for message in channel.history(limit=100)
+                if message.id != mode_poll.id
+                and message.embeds
+                and message.embeds[0].title == f"{mode_election.title} — Results"
+            ]
+            assert len(result_messages) == 1
+            assert len(result_messages[0].embeds) == 1
             identified = _SmokeInteraction(client, channel, guild_id, 51000 + index)
             await ballot_bot.ballots.callback(identified, mode_election_id, identified=True)
             assert f"<@{mode_voter_id}>" in client._smoke_messages[-1].content
@@ -394,9 +404,9 @@ async def _run_smoke(token, guild_id, database_path):
             if ballot_kind == "ranking":
                 comparison = _SmokeInteraction(client, channel, guild_id, 53000 + index)
                 await ballot_bot.results.callback(comparison, mode_election_id, compare=True)
-                assert len(comparison.followup_messages[-1][1]["embeds"]) == 2
+                assert len(comparison.followup_messages) == 2
                 assert "Comparison of voting methods" in (
-                    comparison.followup_messages[-1][1]["embeds"][1].title
+                    comparison.followup_messages[-1][1]["embed"].title
                 )
 
         two_round_id = ballot_bot.store.next_id
@@ -444,9 +454,18 @@ async def _run_smoke(token, guild_id, database_path):
             _SmokeInteraction(client, channel, guild_id, 55001), two_round_id
         )
         two_round_final = await channel.fetch_message(two_round_poll.id)
-        assert len(two_round_final.embeds) == 2
+        assert len(two_round_final.embeds) == 1
+        two_round_results = [
+            message
+            async for message in channel.history(limit=100)
+            if message.id != two_round_poll.id
+            and message.embeds
+            and message.embeds[0].title == f"{two_round_election.title} — Results"
+        ]
+        assert len(two_round_results) == 1
+        assert len(two_round_results[0].embeds) == 1
         round_fields = {
-            field.name: field.value for field in two_round_final.embeds[1].fields
+            field.name: field.value for field in two_round_results[0].embeds[0].fields
         }
         assert round_fields["Round 1 — first-choice plurality"] == (
             "`1.` **Alpha** — 3 votes\n`2.` **Beta** — 2 votes\n`3.` **Gamma** — 2 votes"
@@ -456,7 +475,7 @@ async def _run_smoke(token, guild_id, database_path):
         )
         result_interaction = _SmokeInteraction(client, channel, guild_id, 55002)
         await ballot_bot.results.callback(result_interaction, two_round_id)
-        result_embed = result_interaction.followup_messages[-1][1]["embeds"][0]
+        result_embed = result_interaction.followup_messages[-1][1]["embed"]
         assert any(field.name.startswith("Round 2") for field in result_embed.fields)
         assert "Beta" in result_embed.description
 
@@ -495,7 +514,22 @@ async def _run_smoke(token, guild_id, database_path):
             _SmokeInteraction(client, channel, guild_id, 54001), dummy_id
         )
         dummy_results = await channel.fetch_message(dummy_poll.id)
-        assert "2 ballots" in str(dummy_results.embeds[1].to_dict())
+        assert len(dummy_results.embeds) == 1
+        assert "Ballots: 2" in dummy_results.embeds[0].footer.text
+        dummy_result_messages = [
+            message
+            async for message in channel.history(limit=100)
+            if message.id != dummy_poll.id
+            and message.embeds
+            and message.embeds[0].title == f"{dummy_election.title} — Results"
+        ]
+        assert len(dummy_result_messages) == 1
+        ballot_count = next(
+            field.value
+            for field in dummy_result_messages[0].embeds[0].fields
+            if field.name == "Ballots"
+        )
+        assert ballot_count == "2"
     finally:
         try:
             refresh_tasks = list(ballot_bot._refresh_tasks.values())
