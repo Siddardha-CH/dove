@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import pytest
 
 import bot
 from store import Store
@@ -60,6 +61,35 @@ def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
     assert "200" not in election.procurations
     assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Beta", "Beta"]
     assert Store(store.path).get(election.id).procurations == {}
+
+
+@pytest.mark.parametrize("target", ["0", "300"])
+def test_proxy_rejects_changes_after_election_is_closed(tmp_path, monkeypatch, target):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="closed")
+    election.ballots = {"100": "Alpha", "200": "Alpha"}
+    election.procurations = {"200": "100"}
+    election.proxy_ballots = {"100": {"200": "Beta"}}
+    asyncio.run(store.save())
+    monkeypatch.setattr(bot, "store", store)
+
+    tally_before = bot.tally(election)
+    interaction = _interaction(200)
+    asyncio.run(bot.proxy.callback(interaction, election.id, target))
+
+    interaction.response.send_message.assert_awaited_once_with(
+        "This election is closed.", ephemeral=True
+    )
+    assert election.ballots == {"100": "Alpha", "200": "Alpha"}
+    assert election.procurations == {"200": "100"}
+    assert election.proxy_ballots == {"100": {"200": "Beta"}}
+    assert bot.tally(election) == tally_before
+
+    persisted = Store(store.path).get(election.id)
+    assert persisted.ballots == {"100": "Alpha", "200": "Alpha"}
+    assert persisted.procurations == {"200": "100"}
+    assert persisted.proxy_ballots == {"100": {"200": "Beta"}}
+    assert bot.tally(persisted) == tally_before
 
 
 def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(

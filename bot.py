@@ -1863,6 +1863,10 @@ async def proxy(
     e = await _get(interaction, election_id)
     if not e:
         return
+    if not e.is_open:
+        return await interaction.response.send_message(
+            _t(e.guild_id, "This election is closed."), ephemeral=True
+        )
     user_id = str(interaction.user.id)
     target_user_id = target.strip()
     if not target_user_id.isdecimal():
