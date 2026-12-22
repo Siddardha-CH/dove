@@ -52,16 +52,8 @@ async def _suggest_option(store, election, channel, name, description=None):
     return channel.send.await_args.kwargs["view"].children[0].callback
 
 
-def _button_interaction(user_id, channel, submission_id):
-    interaction = _interaction(user_id, channel)
-    interaction.message = SimpleNamespace(
-        components=[
-            SimpleNamespace(
-                children=[SimpleNamespace(custom_id=f"option_accept:{submission_id}")]
-            )
-        ]
-    )
-    return interaction
+def _button_interaction(user_id, channel):
+    return _interaction(user_id, channel)
 
 
 def test_proxy_commands_have_valid_descriptions():
@@ -317,34 +309,6 @@ def test_option_recap_retains_review_history_after_proposal_messages_are_cleared
     assert "A member" not in poller_recap
 
 
-def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
-    store = Store(str(tmp_path / "elections.json"))
-    election = _election(store, status="submitting")
-    channel = MagicMock()
-    proposal_message = MagicMock()
-    proposal_message.id = 701
-    proposal_message.embeds = [discord.Embed(title="Option submission")]
-    proposal_message.edit = AsyncMock()
-    channel.send = AsyncMock(return_value=proposal_message)
-    channel.fetch_message = AsyncMock(return_value=proposal_message)
-    monkeypatch.setattr(bot, "store", store)
-
-    asyncio.run(bot.suggest.callback(_interaction(201, channel), election.id, "Rejected idea"))
-
-    view = channel.send.await_args.kwargs["view"]
-    reject_button = next(
-        button for button in view.children if button.custom_id.startswith("option_reject:")
-    )
-    interaction = _interaction(99, channel)
-    interaction.message.components = [SimpleNamespace(children=[reject_button])]
-
-    asyncio.run(reject_button.callback(interaction))
-
-    response = interaction.response.send_message.await_args.args[0]
-    assert response == "Rejected the option submission **Rejected idea**."
-    assert "{option}" not in response
-
-
 def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, monkeypatch):
     async def run_test():
         store = Store(str(tmp_path / "elections.json"))
@@ -422,20 +386,17 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
         first_view = views["Option Submission #1"]
         second_view = views["Option Submission #2"]
         assert [button.custom_id for button in first_view.children] == [
-            f"option_accept:{proposals['First proposal'].id}",
-            f"option_reject:{proposals['First proposal'].id}",
+            f"option:accept:{election.id}:{proposals['First proposal'].id}",
+            f"option:reject:{election.id}:{proposals['First proposal'].id}",
         ]
         assert [button.custom_id for button in second_view.children] == [
-            f"option_accept:{proposals['Second proposal'].id}",
-            f"option_reject:{proposals['Second proposal'].id}",
+            f"option:accept:{election.id}:{proposals['Second proposal'].id}",
+            f"option:reject:{election.id}:{proposals['Second proposal'].id}",
         ]
 
-        missing_id = _interaction(99, channel, manage_guild=True)
-        missing_id.message = SimpleNamespace(components=[])
-        await first_view.children[0].callback(missing_id)
-        assert "No pending option submission" in (
-            missing_id.response.send_message.await_args.args[0]
-        )
+        stale = _interaction(99, channel, manage_guild=True)
+        await bot.AcceptOptionButton(election.id, 999).callback(stale)
+        assert "No pending option submission" in stale.response.send_message.await_args.args[0]
         assert len(election.pending_options) == 2
 
         first_accept = _interaction(99, channel, manage_guild=True)
@@ -479,17 +440,17 @@ def test_option_approval_enforces_limit_and_preserves_metadata(
     monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
 
     async def run():
-        accept = await _suggest_option(store, election, channel, "New option", "Details")
+        await _suggest_option(store, election, channel, "New option", "Details")
         proposal = election.pending_options[0]
         interaction = (
             _interaction(99, channel)
             if approval_path == "command"
-            else _button_interaction(99, channel, proposal.id)
+            else _button_interaction(99, channel)
         )
         if approval_path == "command":
             await bot.approve_option.callback(interaction, election.id, proposal.id)
         else:
-            await accept(interaction)
+            await bot.AcceptOptionButton(election.id, proposal.id).callback(interaction)
         return proposal, interaction
 
     proposal, interaction = asyncio.run(run())
@@ -525,7 +486,7 @@ def test_option_approval_rejects_invalid_requests(
     monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
 
     async def run():
-        accept = await _suggest_option(store, election, channel, "New option")
+        await _suggest_option(store, election, channel, "New option")
         proposal = election.pending_options[0]
         if failure == "wrong_status":
             election.status = "open"
@@ -535,12 +496,12 @@ def test_option_approval_rejects_invalid_requests(
         interaction = (
             _interaction(user_id, channel)
             if approval_path == "command"
-            else _button_interaction(user_id, channel, proposal.id)
+            else _button_interaction(user_id, channel)
         )
         if approval_path == "command":
             await bot.approve_option.callback(interaction, election.id, proposal.id)
         else:
-            await accept(interaction)
+            await bot.AcceptOptionButton(election.id, proposal.id).callback(interaction)
         return proposal, interaction
 
     proposal, interaction = asyncio.run(run())
@@ -568,6 +529,7 @@ def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
     channel = MagicMock()
     monkeypatch.setattr(bot, "store", store)
     monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
     monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
 
     async def run():
@@ -576,7 +538,7 @@ def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
         interactions = [_interaction(99, channel), _interaction(99, channel)]
         await asyncio.gather(
             bot.approve_option.callback(interactions[0], election.id, 1),
-            bot.approve_option.callback(interactions[1], election.id, 2),
+            bot.AcceptOptionButton(election.id, 2).callback(interactions[1]),
         )
         return interactions
 
@@ -686,15 +648,41 @@ def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(
     unauthorized = _interaction(201)
     asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(unauthorized))
     assert election.pending_options == [proposal]
-    assert "Only the poller" in unauthorized.response.send_message.await_args.args[0]
+    assert "Only the creator" in unauthorized.response.send_message.await_args.args[0]
 
     stale = _interaction(99)
     asyncio.run(bot.RejectOptionButton(election.id, 999).callback(stale))
     assert election.pending_options == [proposal]
-    assert "Option submission not found." in stale.response.send_message.await_args.args[0]
+    assert "No pending option submission" in stale.response.send_message.await_args.args[0]
 
     wrong_guild = _interaction(99)
     wrong_guild.guild_id = 2
     asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(wrong_guild))
     assert election.pending_options == [proposal]
     assert "Election not found." in wrong_guild.response.send_message.await_args.args[0]
+
+def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    channel = MagicMock()
+    proposal_message = MagicMock()
+    proposal_message.id = 701
+    proposal_message.embeds = [discord.Embed(title="Option submission")]
+    proposal_message.edit = AsyncMock()
+    channel.send = AsyncMock(return_value=proposal_message)
+    channel.fetch_message = AsyncMock(return_value=proposal_message)
+    monkeypatch.setattr(bot, "store", store)
+
+    asyncio.run(bot.suggest.callback(_interaction(201, channel), election.id, "Rejected idea"))
+
+    view = channel.send.await_args.kwargs["view"]
+    reject_button = next(
+        button for button in view.children if button.custom_id.startswith("option:reject:")
+    )
+    interaction = _interaction(99, channel)
+
+    asyncio.run(reject_button.callback(interaction))
+
+    response = interaction.response.send_message.await_args.args[0]
+    assert response == "Rejected the option submission **Rejected idea**."
+    assert "{option}" not in response

@@ -970,6 +970,39 @@ def can_manage(interaction: discord.Interaction, e: Election) -> bool:
     return interaction.user.id == e.creator_id or bool(perms and perms.manage_guild)
 
 
+async def _apply_option_review(
+    interaction: discord.Interaction,
+    e: Election,
+    submission_id: int,
+    *,
+    accept: bool,
+) -> tuple[OptionSubmission | None, str | None]:
+    lock = _option_approval_locks.setdefault(e.id, asyncio.Lock())
+    async with lock:
+        if not can_manage(interaction, e):
+            return None, _t(
+                e.guild_id, "Only the creator or someone with **Manage Server** can do that."
+            )
+        if e.status not in ("submitting", "nominating"):
+            return None, _t(e.guild_id, "Options can only be reviewed before voting starts.")
+        proposal = next((item for item in e.pending_options if item.id == submission_id), None)
+        if proposal is None:
+            return None, _t(e.guild_id, "No pending option submission with that number.")
+        if accept and len(e.candidates) >= 25:
+            return None, _t(e.guild_id, "This election already has the maximum of 25 options.")
+
+        if accept:
+            e.candidates.append(proposal.name)
+            e.option_submitters[proposal.name] = proposal.user_id
+            if proposal.description:
+                e.option_descriptions[proposal.name] = proposal.description
+        e.pending_options.remove(proposal)
+        proposal.review_status = "approved" if accept else "rejected"
+        proposal.reviewed_by = str(interaction.user.id)
+        await store.save()
+    return proposal, None
+
+
 async def _review_option(
     interaction: discord.Interaction, election_id: int, submission_id: int, *, accept: bool
 ):
@@ -978,32 +1011,15 @@ async def _review_option(
         return await interaction.response.send_message(
             _t(interaction.guild_id, "Election not found."), ephemeral=True
         )
-    if not can_manage(interaction, e):
-        return await interaction.response.send_message(
-            _t(
-                e.guild_id,
-                "Only the poller or someone with **Manage Server** can do that.",
-            ),
-            ephemeral=True,
-        )
-    proposal = next((item for item in e.pending_options if item.id == submission_id), None)
-    if proposal is None:
-        return await interaction.response.send_message(
-            _t(e.guild_id, "Option submission not found."), ephemeral=True
-        )
-    if accept:
-        e.candidates.append(proposal.name)
-        e.option_submitters[proposal.name] = proposal.user_id
-        if proposal.description:
-            e.option_descriptions[proposal.name] = proposal.description
-    e.pending_options.remove(proposal)
-    proposal.review_status = "approved" if accept else "rejected"
-    proposal.reviewed_by = str(interaction.user.id)
-    await store.save()
+    proposal, error = await _apply_option_review(
+        interaction, e, submission_id, accept=accept
+    )
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
     if accept:
         await _refresh_poll_message(interaction.client, e)
-        await interaction.response.send_message(
+        return await interaction.response.send_message(
             _t(
                 e.guild_id,
                 "Option **{option}** approved and added to the ballot.",
@@ -1011,11 +1027,10 @@ async def _review_option(
             ),
             ephemeral=True,
         )
-    else:
-        await interaction.response.send_message(
-            _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
-            ephemeral=True,
-        )
+    await interaction.response.send_message(
+        _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
+        ephemeral=True,
+    )
 
 
 # ============================================================================
@@ -1319,32 +1334,6 @@ async def suggest(
     )
 
 
-async def _approve_option(
-    interaction: discord.Interaction, e: Election, submission_id: int | None
-) -> tuple[OptionSubmission | None, str | None]:
-    lock = _option_approval_locks.setdefault(e.id, asyncio.Lock())
-    async with lock:
-        if not can_manage(interaction, e):
-            return None, _t(
-                e.guild_id, "Only the creator or someone with **Manage Server** can do that."
-            )
-        if e.status not in ("submitting", "nominating"):
-            return None, _t(e.guild_id, "Options can only be approved before voting starts.")
-        proposal = next((item for item in e.pending_options if item.id == submission_id), None)
-        if proposal is None:
-            return None, _t(e.guild_id, "No pending option submission with that number.")
-        if len(e.candidates) >= 25:
-            return None, _t(e.guild_id, "This election already has the maximum of 25 options.")
-
-        e.candidates.append(proposal.name)
-        e.option_submitters[proposal.name] = proposal.user_id
-        if proposal.description:
-            e.option_descriptions[proposal.name] = proposal.description
-        e.pending_options.remove(proposal)
-        proposal.review_status = "approved"
-        proposal.reviewed_by = str(interaction.user.id)
-        await store.save()
-    return proposal, None
 
 
 async def _update_submission_message(
@@ -1435,7 +1424,9 @@ async def approve_option(interaction: discord.Interaction, election_id: int, sub
     e = await _get(interaction, election_id)
     if not e:
         return
-    proposal, error = await _approve_option(interaction, e, submission_id)
+    proposal, error = await _apply_option_review(
+        interaction, e, submission_id, accept=True
+    )
     if error:
         return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
@@ -1461,24 +1452,11 @@ async def reject_option(interaction: discord.Interaction, election_id: int, subm
     e = await _get(interaction, election_id)
     if not e:
         return
-    if not can_manage(interaction, e):
-        return await interaction.response.send_message(
-            _t(e.guild_id, "Only the creator or someone with **Manage Server** can do that."),
-            ephemeral=True,
-        )
-    if e.status not in ("submitting", "nominating"):
-        return await interaction.response.send_message(
-            _t(e.guild_id, "Options can only be rejected before voting starts."), ephemeral=True
-        )
-    proposal = next((item for item in e.pending_options if item.id == submission_id), None)
-    if proposal is None:
-        return await interaction.response.send_message(
-            _t(e.guild_id, "No pending option submission with that number."), ephemeral=True
-        )
-    e.pending_options.remove(proposal)
-    proposal.review_status = "rejected"
-    proposal.reviewed_by = str(interaction.user.id)
-    await store.save()
+    proposal, error = await _apply_option_review(
+        interaction, e, submission_id, accept=False
+    )
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
     await interaction.response.send_message(
         _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
