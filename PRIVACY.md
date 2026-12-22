@@ -2,7 +2,7 @@
 
 ## Français
 
-**Version :** 1.1 — **Date d'entrée en vigueur :** 17 décembre 2026  
+**Version :** 1.2 — **Date d'entrée en vigueur :** 22 décembre 2026
 **Responsable(s) du traitement :** [identité et adresse du ou des responsables du traitement, y compris l'administrateur du serveur si applicable]
 
 **Contact pour les données personnelles :** [adresse e-mail de contact]
@@ -11,13 +11,13 @@ Cette politique est un modèle à compléter pour chaque déploiement de DOVE. L
 
 ### Données traitées
 
-Pour faire fonctionner les élections, DOVE enregistre dans un fichier JSON (par défaut `elections.json`, configurable par l'exploitant) :
+Pour faire fonctionner les élections, DOVE enregistre les données dans une base de données SQLite à l'emplacement configuré par `BALLOTBOT_DB` (par défaut `elections.json`). Un ancien fichier JSON présent à cet emplacement est migré automatiquement au démarrage. La base contient :
 
-- l'identifiant Discord du serveur, du salon, de l'élection, de son créateur et des votants ;
-- le titre de l'élection, les options, les descriptions facultatives, les identifiants Discord des auteurs de propositions, la règle et ses paramètres, les dates, l'état et l'identifiant du message de sondage ;
-- le bulletin de chaque votant (choix, classement, approbations ou notes) et les paramètres de langue du serveur.
+- les identifiants Discord du serveur, du salon, de l'élection, de son créateur, des votants et des auteurs ou réviseurs de propositions ;
+- le titre de l'élection, les options, les descriptions facultatives, la règle et ses paramètres, les dates, l'état et l'identifiant du message de sondage ;
+- les bulletins (choix, classement, approbations ou notes), les procurations et les bulletins déposés par un mandataire pour chaque votant, ainsi que les paramètres de langue du serveur.
 
-Les identifiants des votants sont conservés avec les bulletins pour empêcher les votes multiples et permettre à chacun de consulter son bulletin. Le bot n'a besoin d'aucun intent privilégié et le code ne met en place ni publicité, ni profilage, ni suivi analytique. Discord et l'hébergeur peuvent toutefois traiter des données selon leurs propres politiques.
+Les bulletins sont associés aux identifiants des votants afin d'empêcher les votes multiples et de permettre à chacun de consulter son bulletin. SQLite utilise le mode WAL : les fichiers `-wal` et `-shm` associés peuvent contenir des données et doivent être protégés avec la base. Pour une sauvegarde cohérente, utiliser une méthode compatible avec SQLite ou arrêter le bot, et conserver ensemble la base et ses fichiers WAL/SHM. Le bot ne chiffre pas ces fichiers ; l'exploitant doit protéger l'accès au serveur, à la base et aux sauvegardes. Le bot n'a besoin d'aucun intent privilégié et le code ne met en place ni publicité, ni profilage, ni suivi analytique. Discord et l'hébergeur peuvent toutefois traiter des données selon leurs propres politiques.
 
 Pour les élections avec une phase de propositions, DOVE conserve l'identifiant Discord de l'auteur avec chaque option soumise. Les identifiants des propositions en attente sont visibles uniquement dans la liste privée accessible au créateur du sondage et aux membres ayant la permission **Gérer le serveur** ; après approbation, l'identité reste consultable par ces personnes via `/election candidates`. Le sondage public n'affiche jamais ces identifiants. Les descriptions d'options sont publiques via `/election option_info`.
 
@@ -33,12 +33,12 @@ Après clôture, le créateur du sondage ou une personne ayant la permission **G
 
 ### Destinataires et transferts
 
-Les données sont accessibles à l'exploitant et aux personnes autorisées à administrer l'hébergement et le fichier de stockage. Discord traite les interactions et messages selon ses propres conditions et politiques. Le code du bot utilise whalrus pour effectuer localement les calculs de dépouillement ; il ne transmet pas les bulletins à whalrus.  
+Les données sont accessibles à l'exploitant et aux personnes autorisées à administrer l'hébergement, la base SQLite, ses fichiers WAL/SHM et les sauvegardes. Discord traite les interactions et messages selon ses propres conditions et politiques. Le code du bot utilise whalrus pour effectuer localement les calculs de dépouillement ; il ne transmet pas les bulletins à whalrus.
 **Hébergeur, pays d'hébergement, sous-traitants et éventuels transferts hors EEE :** [à compléter pour l'instance]. Le responsable doit vérifier les garanties requises par le RGPD pour tout transfert international.
 
 ### Conservation et sécurité — état actuel à vérifier
 
-Le bot ne supprime pas automatiquement les élections closes ou annulées : les données restent dans `elections.json` jusqu'à leur suppression par l'exploitant. Les copies de sauvegarde peuvent également subsister selon la configuration de l'hébergeur. **Avant le déploiement, le responsable doit fixer une durée de conservation justifiée, l'appliquer aux fichiers actifs et aux sauvegardes, et documenter la procédure d'effacement.** Le stockage JSON n'est pas chiffré par le bot ; l'exploitant doit protéger l'accès au serveur, au fichier et aux sauvegardes.
+Le bot ne supprime pas automatiquement les élections closes ou annulées : les données restent dans la base SQLite jusqu'à leur suppression par l'exploitant. Les fichiers WAL/SHM et les copies de sauvegarde peuvent également contenir des données et subsister selon la configuration de l'hébergeur. **Avant le déploiement, le responsable doit fixer une durée de conservation justifiée, l'appliquer aux données actives et aux sauvegardes, et documenter la procédure d'effacement.**
 
 ### Droits des personnes
 
@@ -56,7 +56,7 @@ Toute modification de cette politique doit être publiée et datée. Contact : *
 
 ## English
 
-**Version:** 1.1 — **Effective date:** 17 December 2026  
+**Version:** 1.2 — **Effective date:** 22 December 2026
 **Controller(s):** [identity and address of the controller(s), including the server administrator if applicable]
 
 **Privacy contact:** [contact email]
@@ -65,13 +65,13 @@ This is a template to be completed for each DOVE deployment. Whether the operato
 
 ### Data processed
 
-To operate elections, DOVE stores the following in a JSON file (`elections.json` by default; the operator can configure another path):
+To operate elections, DOVE stores data in a SQLite database at the path configured by `BALLOTBOT_DB` (`elections.json` by default). An existing JSON file at that path is migrated automatically on startup. The database contains:
 
-- Discord server, channel, election, creator, and voter identifiers;
-- election title, choices, optional descriptions, Discord IDs of option submitters, rule and parameters, timestamps, status, and poll-message identifier;
-- each voter's ballot (choice, ranking, approvals, or grades) and the server language setting.
+- Discord server, channel, election, creator, voter, and option submitter or reviewer identifiers;
+- election title, choices, optional descriptions, rule and parameters, timestamps, status, and poll-message identifier;
+- ballots (choices, rankings, approvals, or grades), proxy assignments and ballots cast by a proxy holder for each voter, and the server language setting.
 
-Voter identifiers are stored with ballots to prevent duplicate voting and let users view their own ballot. The bot does not require privileged Discord intents and the code does not implement advertising, profiling, or analytics tracking. Discord and the hosting provider may process data under their own policies.
+Ballots are associated with voter identifiers to prevent duplicate voting and let users view their own ballot. SQLite uses write-ahead logging (WAL); the related `-wal` and `-shm` files may contain data and must be protected along with the database. For a consistent backup, use a SQLite-aware method or stop the bot, and keep the database and its WAL/SHM files together. The bot does not encrypt these files; the operator must protect access to the server, database, and backups. The bot does not require privileged Discord intents and the code does not implement advertising, profiling, or analytics tracking. Discord and the hosting provider may process data under their own policies.
 
 For elections with an option-submission phase, DOVE stores each submitter's Discord ID with their proposed option. IDs for pending submissions are visible only in the private review list available to the poll creator and members with **Manage Server**; after approval, those administrators can still look up submitter IDs with `/election candidates`. The public poll never displays submitter IDs. Option descriptions are publicly available through `/election option_info`.
 
@@ -87,12 +87,12 @@ After closure, the poll creator or someone with **Manage Server** permission may
 
 ### Recipients and transfers
 
-Data is accessible to the operator and people authorized to administer the host and storage file. Discord processes interactions and messages under its own terms and policies. DOVE uses whalrus for local tally calculations; the bot does not send ballots to whalrus.  
+Data is accessible to the operator and people authorized to administer the host, SQLite database, its WAL/SHM files, and backups. Discord processes interactions and messages under its own terms and policies. DOVE uses whalrus for local tally calculations; the bot does not send ballots to whalrus.
 **Hosting provider, hosting country, processors, and any transfers outside the EEA:** [complete for this deployment]. The controller must verify GDPR safeguards for international transfers.
 
 ### Retention and security — current behavior to review
 
-The bot does not automatically delete closed or cancelled elections: data remains in `elections.json` until the operator deletes it. Backups may also retain it according to the host configuration. **Before deployment, the controller must set a justified retention period, apply it to active files and backups, and document an erasure process.** The bot does not encrypt the JSON file; the operator must protect access to the server, data file, and backups.
+The bot does not automatically delete closed or cancelled elections: data remains in the SQLite database until the operator deletes it. WAL/SHM files and backups may also contain data and retain it according to the host configuration. **Before deployment, the controller must set a justified retention period, apply it to active data and backups, and document an erasure process.**
 
 ### Individual rights
 
