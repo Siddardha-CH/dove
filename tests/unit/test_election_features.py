@@ -158,6 +158,94 @@ def test_two_round_results_embed_shows_both_tallies(tmp_path, monkeypatch):
     )
 
 
+def test_close_cancels_pending_refresh_and_rejects_new_refresh(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.sqlite3"))
+    election = _election(store, message_id=123)
+    election.ballots["100"] = "Alpha"
+    monkeypatch.setattr(bot, "store", store)
+    sleep_started = asyncio.Event()
+    never = asyncio.Event()
+
+    async def blocked_sleep(_):
+        sleep_started.set()
+        await never.wait()
+
+    monkeypatch.setattr(bot.asyncio, "sleep", blocked_sleep)
+    channel = MagicMock()
+    message = MagicMock()
+    message.edit = AsyncMock()
+    channel.fetch_message = AsyncMock(return_value=message)
+    client = MagicMock()
+    client.get_channel.return_value = channel
+
+    async def run():
+        bot.schedule_refresh(client, election)
+        await sleep_started.wait()
+        await bot.close_election(client, election)
+        bot.schedule_refresh(client, election)
+
+    asyncio.run(run())
+
+    assert election.id not in bot._refresh_tasks
+    message.edit.assert_awaited_once()
+    embeds = message.edit.await_args.kwargs["embeds"]
+    assert len(embeds) == 2
+    assert embeds[1].title.endswith("Results")
+
+
+def test_close_waits_for_in_flight_refresh_before_publishing_results(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.sqlite3"))
+    election = _election(store, message_id=123)
+    election.ballots["100"] = "Alpha"
+    monkeypatch.setattr(bot, "store", store)
+    first_edit_started = asyncio.Event()
+    never = asyncio.Event()
+
+    async def no_delay(_):
+        pass
+
+    monkeypatch.setattr(bot.asyncio, "sleep", no_delay)
+    channel = MagicMock()
+    message = MagicMock()
+    edit_calls = 0
+    edit_order = []
+
+    async def edit(**kwargs):
+        nonlocal edit_calls
+        edit_calls += 1
+        if edit_calls == 1:
+            edit_order.append("refresh-started")
+            first_edit_started.set()
+            try:
+                await never.wait()
+            except asyncio.CancelledError:
+                edit_order.append("refresh-cancelled")
+                raise
+        else:
+            edit_order.append("final")
+        message.edit_kwargs = kwargs
+
+    message.edit = AsyncMock(side_effect=edit)
+    channel.fetch_message = AsyncMock(return_value=message)
+    client = MagicMock()
+    client.get_channel.return_value = channel
+
+    async def run():
+        bot.schedule_refresh(client, election)
+        await first_edit_started.wait()
+        await bot.close_election(client, election)
+
+    asyncio.run(run())
+
+    assert election.id not in bot._refresh_tasks
+    assert message.edit.await_count == 2
+    assert edit_order == ["refresh-started", "refresh-cancelled", "final"]
+    assert len(message.edit_kwargs["embeds"]) == 2
+    assert message.edit_kwargs["embeds"][1].title.endswith("Results")
+
+
 def test_proxy_command_rejects_self_and_cycles(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store)

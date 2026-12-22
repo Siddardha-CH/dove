@@ -443,14 +443,21 @@ _refresh_tasks: dict[int, asyncio.Task] = {}
 
 def schedule_refresh(bot: commands.Bot, e: Election):
     """Debounced: at most one message edit every few seconds per election."""
+    if not e.is_open:
+        return
     if e.id in _refresh_tasks and not _refresh_tasks[e.id].done():
         return
 
     async def later():
-        await asyncio.sleep(4)
-        await _refresh_poll_message(bot, store.get(e.id))
+        try:
+            await asyncio.sleep(4)
+            await _refresh_poll_message(bot, store.get(e.id))
+        finally:
+            if _refresh_tasks.get(e.id) is task:
+                _refresh_tasks.pop(e.id, None)
 
-    _refresh_tasks[e.id] = asyncio.create_task(later())
+    task = asyncio.create_task(later())
+    _refresh_tasks[e.id] = task
 
 
 async def _save_ballot(
@@ -974,6 +981,10 @@ async def close_election(bot: commands.Bot, e: Election):
     if not e.is_open:
         return
     e.status = "closed"
+    refresh_task = _refresh_tasks.pop(e.id, None)
+    if refresh_task is not None and refresh_task is not asyncio.current_task():
+        refresh_task.cancel()
+        await asyncio.gather(refresh_task, return_exceptions=True)
     await store.save()
     outcome = await asyncio.to_thread(tally, e)
     embed = results_embed(e, outcome)
