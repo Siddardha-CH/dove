@@ -255,9 +255,36 @@ def test_option_recap_retains_review_history_after_proposal_messages_are_cleared
             field.name == "Review status" and "<@99>" in field.value
             for field in reviewed_embed.fields
         )
-
     poller_interaction = _interaction(99, channel)
     asyncio.run(bot.option_recap.callback(poller_interaction, election.id))
     poller_recap = poller_interaction.response.send_message.await_args.args[0]
     assert "<@201>" in poller_recap and "<@202>" in poller_recap
     assert "A member" not in poller_recap
+
+
+def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    channel = MagicMock()
+    proposal_message = MagicMock()
+    proposal_message.id = 701
+    proposal_message.embeds = [discord.Embed(title="Option submission")]
+    proposal_message.edit = AsyncMock()
+    channel.send = AsyncMock(return_value=proposal_message)
+    channel.fetch_message = AsyncMock(return_value=proposal_message)
+    monkeypatch.setattr(bot, "store", store)
+
+    asyncio.run(bot.suggest.callback(_interaction(201, channel), election.id, "Rejected idea"))
+
+    view = channel.send.await_args.kwargs["view"]
+    reject_button = next(
+        button for button in view.children if button.custom_id.startswith("option_reject:")
+    )
+    interaction = _interaction(99, channel)
+    interaction.message.components = [SimpleNamespace(children=[reject_button])]
+
+    asyncio.run(reject_button.callback(interaction))
+
+    response = interaction.response.send_message.await_args.args[0]
+    assert response == "Rejected the option submission **Rejected idea**."
+    assert "{option}" not in response
