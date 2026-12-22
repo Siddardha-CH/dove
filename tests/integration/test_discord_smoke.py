@@ -56,6 +56,11 @@ class _SmokeInteraction:
         self.permissions = SimpleNamespace(manage_guild=manage_guild)
         self.response = _SmokeResponse(client, channel)
         self.followup_messages = []
+        # Mock guild with get_member for proxy validation (bot.py uses interaction.guild.get_member)
+        self.guild = SimpleNamespace(
+            id=guild_id,
+            get_member=lambda uid: SimpleNamespace(id=uid, display_name=f"Test user {uid}"),
+        )
 
         async def send_followup(content=None, **kwargs):
             self.followup_messages.append((content, kwargs))
@@ -146,9 +151,7 @@ async def _run_smoke(token, guild_id, database_path):
             denied_settings, ballot_bot.app_commands.Choice(name="Français", value="fr")
         )
         assert "Manage Server" in denied_settings.response.messages[-1][0]
-        admin_settings = _SmokeInteraction(
-            client, channel, guild_id, 50001, manage_guild=True
-        )
+        admin_settings = _SmokeInteraction(client, channel, guild_id, 50001, manage_guild=True)
         await ballot_bot.set_language.callback(
             admin_settings, ballot_bot.app_commands.Choice(name="Français", value="fr")
         )
@@ -368,13 +371,9 @@ async def _run_smoke(token, guild_id, database_path):
                 modal = mode_voter.response.modals[-1]
                 assert prompt.lower() in modal.field.label.lower()
                 modal.field._value = (
-                    "Red: 8\nGreen: 5\nBlue: 2"
-                    if ballot_kind == "grades"
-                    else "1 > 2 > 3"
+                    "Red: 8\nGreen: 5\nBlue: 2" if ballot_kind == "grades" else "1 > 2 > 3"
                 )
-                await modal.on_submit(
-                    _SmokeInteraction(client, channel, guild_id, mode_voter_id)
-                )
+                await modal.on_submit(_SmokeInteraction(client, channel, guild_id, mode_voter_id))
             refresh = ballot_bot._refresh_tasks.pop(mode_election_id, None)
             if refresh is not None and not refresh.done():
                 refresh.cancel()
@@ -463,9 +462,7 @@ async def _run_smoke(token, guild_id, database_path):
         ]
         assert len(two_round_results) == 1
         assert len(two_round_results[0].embeds) == 1
-        round_fields = {
-            field.name: field.value for field in two_round_results[0].embeds[0].fields
-        }
+        round_fields = {field.name: field.value for field in two_round_results[0].embeds[0].fields}
         assert round_fields["Round 1 — first-choice plurality"] == (
             "`1.` **Alpha** — 3 votes\n`2.` **Beta** — 2 votes\n`3.` **Gamma** — 2 votes"
         )
@@ -540,9 +537,7 @@ async def _run_smoke(token, guild_id, database_path):
             if channel is not None:
                 try:
                     tracked = {message.id: message for message in messages}
-                    tracked.update(
-                        {message.id: message for message in client._smoke_messages}
-                    )
+                    tracked.update({message.id: message for message in client._smoke_messages})
                     for message in tracked.values():
                         try:
                             await message.delete()
@@ -568,6 +563,4 @@ def test_discord_command_registration_and_api_smoke(tmp_path):
     except ValueError as exc:
         pytest.fail(f"TEST_GUILD_ID must be numeric: {exc}")
 
-    asyncio.run(
-        _run_smoke(token, parsed_guild_id, str(tmp_path / "integration-elections.json"))
-    )
+    asyncio.run(_run_smoke(token, parsed_guild_id, str(tmp_path / "integration-elections.json")))
