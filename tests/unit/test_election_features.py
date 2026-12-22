@@ -246,6 +246,29 @@ def test_proxy_ballot_picker_pages_through_unlimited_delegations(tmp_path, monke
     assert view.next_button.disabled
 
 
+def test_proxy_ballot_picker_uses_member_names_and_id_fallback(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.procurations = {"200": "100", "201": "100"}
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(100)
+    interaction.guild = SimpleNamespace(
+        get_member=lambda member_id: (
+            SimpleNamespace(display_name="Alex") if member_id == 200 else None
+        )
+    )
+
+    asyncio.run(bot.VoteButton(election.id).callback(interaction))
+
+    view = interaction.response.send_message.await_args.kwargs["view"]
+    assert [option.label for option in view.select.options] == [
+        "My own ballot",
+        "Ballot for Alex",
+        "Ballot for 201",
+    ]
+    assert [option.value for option in view.select.options] == ["self", "200", "201"]
+
+
 def test_dummy_election_retains_every_ballot(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store, dummy=True)

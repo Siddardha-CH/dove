@@ -749,12 +749,19 @@ def describe_plain_ranking(ranking, candidates) -> str:
 class ProxyBallotView(discord.ui.View):
     PAGE_SIZE = 24
 
-    def __init__(self, e: Election, givers: list[str], include_own: bool = True):
+    def __init__(
+        self,
+        e: Election,
+        givers: list[str],
+        include_own: bool = True,
+        giver_labels: dict[str, str] | None = None,
+    ):
         super().__init__(timeout=300)
         self.election_id = e.id
         self.guild_id = e.guild_id
         self.givers = givers
         self.include_own = include_own
+        self.giver_labels = giver_labels or {}
         self.page = 0
         self.select = discord.ui.Select(
             placeholder=_t(e.guild_id, "Choose which ballot to cast")
@@ -788,7 +795,10 @@ class ProxyBallotView(discord.ui.View):
             else []
         )
         options.extend(
-            discord.SelectOption(label=f"Ballot for <@{giver}>", value=giver)
+            discord.SelectOption(
+                label=f"Ballot for {self.giver_labels.get(giver, giver)}"[:100],
+                value=giver,
+            )
             for giver in givers
         )
         self.select.options = options
@@ -874,9 +884,22 @@ class VoteButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ballot:vo
                 ephemeral=True,
             )
         if givers:
+            giver_labels = {}
+            guild = interaction.guild
+            if guild is not None:
+                for giver in givers:
+                    if giver.isdecimal():
+                        member = guild.get_member(int(giver))
+                        if member is not None and member.display_name:
+                            giver_labels[giver] = member.display_name
             await interaction.response.send_message(
                 _t(e.guild_id, "Choose a ballot to cast"),
-                view=ProxyBallotView(e, givers, include_own=user_id not in e.procurations),
+                view=ProxyBallotView(
+                    e,
+                    givers,
+                    include_own=user_id not in e.procurations,
+                    giver_labels=giver_labels,
+                ),
                 ephemeral=True,
             )
             return
