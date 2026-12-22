@@ -944,10 +944,7 @@ def _get_proxy_effective_ballots(e: Election) -> list:
         for giver, data in delegated_ballots.items():
             if e.procurations.get(giver) != holder:
                 continue
-            if e.dummy and isinstance(data, list):
-                result.extend(data)
-            else:
-                result.append(data)
+            result.append(data)
 
     # Legacy assignments and ballots cast before proxy_ballots existed keep
     # the giver's own ballot as its delegated ballot.
