@@ -232,6 +232,8 @@ async def main():
     await B.start.callback(i, options_election.id)
     assert options_election.status == "submitting"
     assert "Review or reject all pending options" in last_text(i)
+    i.response.defer.assert_not_awaited()
+    i.followup.send.assert_not_awaited()
     i = fake_interaction(203)
     await B.suggest.callback(i, options_election.id, "Local arts fund", proposal_descriptions[2])
     i = fake_interaction(99)
@@ -242,8 +244,12 @@ async def main():
     i = fake_interaction(99)
     await B.reject_option.callback(i, options_election.id, 3)
     i = fake_interaction(99)
+    original_proposal_message_ids = options_election.proposal_message_ids.copy()
     await B.start.callback(i, options_election.id)
     assert "k must be smaller" in last_text(i)
+    i.response.defer.assert_not_awaited()
+    i.client.get_channel.assert_not_called()
+    assert options_election.proposal_message_ids == original_proposal_message_ids
     i = fake_interaction(203)
     await B.suggest.callback(i, options_election.id, "Local arts fund", proposal_descriptions[2])
     i = fake_interaction(204)
@@ -303,13 +309,38 @@ async def main():
     msg.edit = AsyncMock()
     msg.delete = AsyncMock()
     chan = MagicMock()
-    chan.fetch_message = AsyncMock(return_value=msg)
+    order = []
+    deferred = asyncio.Event()
+
+    async def defer(**kwargs):
+        order.append("defer")
+        deferred.set()
+
+    async def fetch_message(message_id):
+        await asyncio.wait_for(deferred.wait(), timeout=1)
+        order.append("fetch")
+        return msg
+
+    async def delete():
+        order.append("delete")
+
+    i.response.defer = AsyncMock(side_effect=defer)
+    chan.fetch_message = AsyncMock(side_effect=fetch_message)
+    msg.delete = AsyncMock(side_effect=delete)
     i.client.get_channel.return_value = chan
+    proposal_message_ids_before_success = options_election.proposal_message_ids.copy()
     await B.start.callback(i, options_election.id)
     assert options_election.status == "open"
     assert options_election.options == {"k": 2}
     assert options_election.closes_at > time.time()
+    assert order[0] == "defer"
+    cleanup_events = order[1 : 1 + 2 * len(proposal_message_ids_before_success)]
+    assert cleanup_events == ["fetch", "delete"] * len(proposal_message_ids_before_success)
+    assert order[1 + 2 * len(proposal_message_ids_before_success) :] == ["fetch"]
+    i.response.defer.assert_awaited_once_with(ephemeral=True)
+    i.response.send_message.assert_not_awaited()
     assert "started" in i.followup.send.call_args.args[0]
+    assert i.followup.send.call_args.kwargs["ephemeral"] is True
     assert msg.edit.call_args.kwargs["view"] is not None
     assert "/election option_info" in msg.edit.call_args.kwargs["embed"].description
     i = fake_interaction(206)
