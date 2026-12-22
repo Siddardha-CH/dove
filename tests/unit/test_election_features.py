@@ -62,6 +62,98 @@ def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
     assert Store(store.path).get(election.id).procurations == {}
 
 
+def test_effective_ballots_preserve_voter_identity_and_dummy_ballots(tmp_path):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.ballots = {"100": "Alpha", "200": "Beta"}
+
+    assert bot.effective_ballots(election) == [("100", "Alpha"), ("200", "Beta")]
+
+    election.dummy = True
+    election.ballots["100"] = ["Alpha", "Beta"]
+    assert bot.effective_ballots(election) == [
+        ("100", "Alpha"),
+        ("100", "Beta"),
+        ("200", "Beta"),
+    ]
+
+
+def test_effective_proxy_ballots_use_delegator_identity_and_ignore_obsolete_data(tmp_path):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    election.ballots = {
+        "100": "Alpha",
+        "200": "Beta",
+        "300": "Alpha",
+        "400": "Beta",
+    }
+    election.procurations = {"200": "100", "300": "100"}
+    election.proxy_ballots = {"100": {"200": "Beta", "999": "Alpha"}}
+
+    assert bot.effective_ballots(election) == [
+        ("100", "Alpha"),
+        ("400", "Beta"),
+        ("200", "Beta"),
+        ("300", "Alpha"),
+    ]
+
+
+def test_ballot_publication_and_counts_use_effective_proxy_ballots(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, public_ballots=True, status="closed")
+    election.ballots = {"100": "Alpha", "200": "Beta", "300": "Beta", "400": "Alpha"}
+    election.procurations = {"200": "100", "300": "100"}
+    election.proxy_ballots = {"100": {"200": "Beta", "300": "Alpha"}}
+    monkeypatch.setattr(bot, "store", store)
+
+    assert "Ballots: 4" in bot.poll_embed(election).footer.text
+    outcome = bot.tally(election)
+    assert outcome.winners == ["Alpha"]
+    results = bot.results_embed(election, outcome)
+    assert next(field.value for field in results.fields if field.name == "Ballots") == "4"
+
+    anonymous = _interaction(99)
+    asyncio.run(bot.ballots.callback(anonymous, election.id))
+    anonymous_text = anonymous.response.send_message.await_args.args[0]
+    assert anonymous_text.count("**Ballot number") == 4
+    assert "Vote: **Alpha**" in anonymous_text and "Vote: **Beta**" in anonymous_text
+    assert "<@200>" not in anonymous_text and "<@300>" not in anonymous_text
+
+    identified = _interaction(99)
+    asyncio.run(bot.ballots.callback(identified, election.id, identified=True))
+    identified_text = identified.response.send_message.await_args.args[0]
+    assert "<@200>" in identified_text and "<@300>" in identified_text
+    assert "Beta" in identified_text.split("<@200> — ", 1)[1].splitlines()[0]
+    assert "Alpha" in identified_text.split("<@300> — ", 1)[1].splitlines()[0]
+
+
+def test_raw_but_ineffective_ballots_are_not_published_or_counted(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, dummy=True, status="closed")
+    election.ballots = {"200": ["Alpha"]}
+    election.procurations = {"200": "100"}
+    election.proxy_ballots = {"100": {"200": []}}
+    monkeypatch.setattr(bot, "store", store)
+
+    assert bot.effective_ballots(election) == []
+    assert "Ballots: 0" in bot.poll_embed(election).footer.text
+
+    interaction = _interaction(99)
+    asyncio.run(bot.ballots.callback(interaction, election.id))
+    assert "No ballots were cast." in interaction.response.send_message.await_args.args[0]
+
+    list_interaction = _interaction(99)
+    asyncio.run(bot.list_.callback(list_interaction))
+    assert "0 ballots" in list_interaction.response.send_message.await_args.args[0]
+
+    election.status = "open"
+    description_interaction = _interaction(99)
+    asyncio.run(
+        bot.describe_option.callback(description_interaction, election.id, 1, "Details")
+    )
+    assert election.option_descriptions == {"Alpha": "Details"}
+
+
 def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(
     tmp_path, monkeypatch
 ):
