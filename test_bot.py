@@ -384,11 +384,14 @@ async def main():
     msg.edit = AsyncMock()
     chan = MagicMock()
     chan.fetch_message = AsyncMock(return_value=msg)
+    chan.send = AsyncMock()
     bot_mock = MagicMock()
     bot_mock.get_channel.return_value = chan
     await B.close_election(bot_mock, e)
-    emb = msg.edit.call_args.kwargs["embeds"]
-    print("closed ->", emb[-1].description, "|", emb[-1].fields[0].value.replace("\n", " ; "))
+    poll = msg.edit.call_args.kwargs["embed"]
+    result = chan.send.call_args.kwargs["embed"]
+    assert "embeds" not in msg.edit.call_args.kwargs
+    print("closed ->", poll.title, "|", result.description, "|", result.fields[0].value.replace("\n", " ; "))
     i = fake_interaction(1)
     await B.VoteButton(e.id).callback(i)
     print("after close:", last_text(i))
@@ -591,7 +594,8 @@ async def main():
     assert "https://en.wikipedia.org/wiki/Instant-runoff_voting" in learn_embed.fields[-1].value
     i = fake_interaction(1)
     await B.results.callback(i, y.id, compare=True)
-    comparison = i.followup.send.call_args.kwargs["embeds"][1]
+    assert i.followup.send.await_count == 2
+    comparison = i.followup.send.call_args.kwargs["embed"]
     assert comparison.description == "Aucun bulletin à comparer."
     i = fake_interaction(1)
     await B.rules.callback(i)
