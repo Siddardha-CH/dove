@@ -561,4 +561,3 @@ def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
         "maximum of 25" in interaction.response.send_message.await_args.args[0]
         for interaction in interactions
     ) == 1
-
