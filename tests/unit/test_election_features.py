@@ -426,7 +426,6 @@ def test_close_waits_for_in_flight_refresh_before_publishing_results(
 
     message.edit = AsyncMock(side_effect=edit)
     channel.fetch_message = AsyncMock(return_value=message)
-
     async def send(**kwargs):
         edit_order.append("results")
 
