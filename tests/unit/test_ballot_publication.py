@@ -98,6 +98,7 @@ def test_closing_persists_order_and_identified_export_requires_public_setting(
     monkeypatch.setattr(bot, "tally", lambda election: None)
     monkeypatch.setattr(bot, "results_embed", lambda election, outcome: None)
     monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
+    monkeypatch.setattr(bot, "_publish_results", AsyncMock())
 
     asyncio.run(bot.close_election(None, election))
 

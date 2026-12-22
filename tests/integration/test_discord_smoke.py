@@ -300,16 +300,16 @@ async def _run_smoke(token, guild_id, database_path):
         await ballot_bot.close.callback(close_interaction, election_id)
         assert election.status == "closed"
         assert close_interaction.followup.send.await_count == 1
+        assert close_interaction.followup_messages[-1][1]["ephemeral"] is True
         final_message = await channel.fetch_message(poll_message.id)
-        assert len(final_message.embeds) == 2
-        assert "Community garden" in str(final_message.embeds[1].to_dict())
+        assert len(final_message.embeds) == 1
         assert not final_message.components
         assert Store(database_path).get(election_id, guild_id).ballots == election.ballots
 
         compared = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.results.callback(compared, election_id, compare=True)
-        assert len(compared.followup_messages[-1][1]["embeds"]) == 2
-        assert "only available for ranked" in compared.followup_messages[-1][1]["embeds"][1].description
+        assert len(compared.followup_messages) == 2
+        assert "only available for ranked" in compared.followup_messages[-1][1]["embed"].description
 
         identified_denied = _SmokeInteraction(client, channel, guild_id, 50001)
         await ballot_bot.ballots.callback(identified_denied, election_id, identified=True)
