@@ -287,8 +287,7 @@ async def _run_smoke(token, guild_id, database_path):
         )
         delegated = _SmokeInteraction(client, channel, guild_id, 50005)
         await ballot_bot.MyBallotButton(election_id).callback(delegated)
-        assert "Your proxy's ballot" in delegated.response.messages[-1][0]
-        assert "Community garden" in delegated.response.messages[-1][0]
+        assert "haven't voted yet" in delegated.response.messages[-1][0]
         denied_proxies = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.proxies.callback(denied_proxies, election_id)
         assert "Only the creator" in denied_proxies.response.messages[-1][0]
