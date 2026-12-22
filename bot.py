@@ -200,22 +200,32 @@ def _add_chunked_lines(
 ):
     chunk: list[str] = []
     length = 0
-    for line in lines:
-        if chunk and length + len(line) + 1 > 1024:
-            embed.add_field(
-                name=name if not any(f.name == name for f in embed.fields) else continuation,
-                value="\n".join(chunk),
-                inline=inline,
-            )
+
+    def add_chunk():
+        nonlocal chunk, length
+        if chunk:
+            field_name = name if not any(f.name == name for f in embed.fields) else continuation
+            embed.add_field(name=field_name, value="\n".join(chunk), inline=inline)
             chunk, length = [], 0
+
+    for line in lines:
+        while len(line) > 1024:
+            split = line.rfind(", ", 0, 1023)
+            if split >= 0:
+                split += 2
+            else:
+                split = line.rfind(" ", 0, 1024)
+                split = split + 1 if split > 0 else 1024
+            add_chunk()
+            chunk = [line[:split]]
+            length = len(chunk[0])
+            add_chunk()
+            line = line[split:]
+        if chunk and length + len(line) + 1 > 1024:
+            add_chunk()
         chunk.append(line)
         length += len(line) + 1
-    if chunk:
-        embed.add_field(
-            name=name if not any(f.name == name for f in embed.fields) else continuation,
-            value="\n".join(chunk),
-            inline=inline,
-        )
+    add_chunk()
 
 
 def _result_chart(e: Election) -> tuple[str, list[str]]:
@@ -388,6 +398,75 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
     return em
 
 
+def _result_pages(embed: discord.Embed, guild_id: int | None) -> list[discord.Embed]:
+    if (
+        len(embed) <= 6000
+        and len(embed.fields) <= 25
+        and len(embed.title or "") <= 256
+        and len(embed.description or "") <= 4096
+        and len(embed.footer.text or "") <= 2048
+        and all(
+            len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields
+        )
+    ):
+        return [embed]
+
+    def page(continued: bool = False) -> discord.Embed:
+        title = embed.title or ""
+        if continued:
+            title = f"{title[:230]}{_t(guild_id, ' (continued)')}"
+        result = discord.Embed(
+            title=title,
+            description="" if continued else embed.description,
+            color=embed.color,
+        )
+        if embed.footer.text:
+            result.set_footer(text=embed.footer.text, icon_url=embed.footer.icon_url)
+        return result
+
+    fields: list[tuple[str, str, bool]] = []
+    for field in embed.fields:
+        name = field.name[:256]
+        lines = field.value.splitlines() or [field.value]
+        chunks: list[str] = []
+        current = ""
+        for line in lines:
+            while len(line) > 1024:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                chunks.append(line[:1024])
+                line = line[1024:]
+            candidate = f"{current}\n{line}" if current else line
+            if len(candidate) > 1024:
+                chunks.append(current)
+                current = line
+            else:
+                current = candidate
+        if current:
+            chunks.append(current)
+        fields.extend(
+            (name if index == 0 else f"{name[:240]}{_t(guild_id, ' (continued)')}", value, field.inline)
+            for index, value in enumerate(chunks)
+        )
+
+    pages: list[discord.Embed] = []
+    current_page = page()
+    for name, value, inline in fields:
+        if len(current_page.fields) >= 25:
+            pages.append(current_page)
+            current_page = page(continued=True)
+        current_page.add_field(name=name, value=value, inline=inline)
+        if len(current_page) > 6000:
+            current_page.remove_field(-1)
+            pages.append(current_page)
+            current_page = page(continued=True)
+            current_page.add_field(name=name, value=value, inline=inline)
+    if current_page.fields or not pages:
+        pages.append(current_page)
+    return pages
+
+
 def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
     by_winner: dict[str, list[str]] = {}
     derived_labels = {
@@ -429,20 +508,27 @@ def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
 # ============================================================================
 # Voting UI
 # ============================================================================
-async def _refresh_poll_message(
-    bot: commands.Bot, e: Election, *, final: discord.Embed | None = None
-):
+async def _refresh_poll_message(bot: commands.Bot, e: Election):
     if not e.message_id:
         return
     try:
         channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
         msg = await channel.fetch_message(e.message_id)
-        if final is not None or not e.is_open:
-            await msg.edit(embeds=[poll_embed(e)] + ([final] if final else []), view=None)
+        if not e.is_open:
+            await msg.edit(embed=poll_embed(e), view=None)
         else:
             await msg.edit(embed=poll_embed(e), view=poll_view(e))
     except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
         log.warning("Couldn't update poll message for election %s: %s", e.id, exc)
+
+
+async def _publish_results(bot: commands.Bot, e: Election, outcome: v.Outcome):
+    try:
+        channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
+        for embed in _result_pages(results_embed(e, outcome), e.guild_id):
+            await channel.send(embed=embed)
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+        log.warning("Couldn't publish results for election %s: %s", e.id, exc)
 
 
 _refresh_tasks: dict[int, asyncio.Task] = {}
@@ -1146,8 +1232,8 @@ async def close_election(bot: commands.Bot, e: Election):
     _ensure_ballot_order(e)
     await store.save()
     outcome = await asyncio.to_thread(tally, e)
-    embed = results_embed(e, outcome)
-    await _refresh_poll_message(bot, e, final=embed)
+    await _refresh_poll_message(bot, e)
+    await _publish_results(bot, e, outcome)
 
 
 # ============================================================================
@@ -1800,8 +1886,7 @@ async def close(interaction: discord.Interaction, election_id: int):
         )
     await interaction.response.defer()
     await close_election(interaction.client, e)
-    outcome = await asyncio.to_thread(tally, e)
-    await interaction.followup.send(embed=results_embed(e, outcome))
+    await interaction.followup.send(_t(e.guild_id, "Poll closed."), ephemeral=True)
 
 
 @election.command(
@@ -1837,32 +1922,29 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
         )
     await interaction.response.defer()
     outcome = await asyncio.to_thread(tally, e)
-    embeds = [results_embed(e, outcome)]
+    for result_page in _result_pages(results_embed(e, outcome), e.guild_id):
+        await interaction.followup.send(embed=result_page)
     if compare:
         ballots = effective_ballots(e)
         if not ballots:
-            embeds.append(
-                discord.Embed(
-                    description=_t(e.guild_id, "There are no ballots to compare."), color=GREY
-                )
+            comparison = discord.Embed(
+                description=_t(e.guild_id, "There are no ballots to compare."), color=GREY
             )
         elif e.ballot_kind != "ranking":
-            embeds.append(
-                discord.Embed(
-                    description=_t(
-                        e.guild_id,
-                        "Comparison is only available for ranked elections, because those ballots "
-                        "contain enough information to run most rules.",
-                    ),
-                    color=GREY,
-                )
+            comparison = discord.Embed(
+                description=_t(
+                    e.guild_id,
+                    "Comparison is only available for ranked elections, because those ballots "
+                    "contain enough information to run most rules.",
+                ),
+                color=GREY,
             )
         else:
             res = await asyncio.to_thread(
                 v.compare_rankings, [data for _, data in ballots], e.candidates
             )
-            embeds.append(compare_embed(e, res))
-    await interaction.followup.send(embeds=embeds)
+            comparison = compare_embed(e, res)
+        await interaction.followup.send(embed=comparison)
 
 
 @election.command(
