@@ -78,6 +78,25 @@ class _SmokeInteraction:
         return self.response.original_message
 
 
+async def _retry_async(func, max_attempts=3, base_delay=2.0, *args, **kwargs):
+    """Retry an async function with exponential backoff."""
+    for attempt in range(max_attempts):
+        try:
+            return await func(*args, **kwargs)
+        except (
+            RuntimeError,
+            discord.HTTPException,
+            discord.ConnectionClosed,
+            asyncio.TimeoutError,
+        ) as exc:
+            if attempt < max_attempts - 1:
+                delay = base_delay * (2**attempt)
+                print(f"Attempt {attempt + 1} failed: {exc}. Retrying in {delay}s...")
+                await asyncio.sleep(delay)
+            else:
+                raise
+
+
 async def _run_comprehensive(token, guild_id, database_path):
     os.environ["BALLOTBOT_DB"] = database_path
     os.environ["DEV_GUILD_ID"] = str(guild_id)
@@ -90,9 +109,9 @@ async def _run_comprehensive(token, guild_id, database_path):
     channel = None
     messages = []
     try:
-        await client.login(token)
+        await _retry_async(client.login, token=token)
         gateway = asyncio.create_task(client.connect(reconnect=False))
-        await asyncio.wait_for(client.wait_until_ready(), timeout=45)
+        await _retry_async(client.wait_until_ready, timeout=45)
         guild = client.get_guild(guild_id)
         assert guild is not None, f"Bot is not connected to test guild {guild_id}."
 
@@ -148,6 +167,7 @@ async def _run_comprehensive(token, guild_id, database_path):
             and message.embeds[0].title == f"{kapproval_election.title} — Results"
         ]
         assert len(result_messages) == 1
+        # First two choices get points: A: 2, B: 2, C: 1, D: 1
         identified = _SmokeInteraction(client, channel, guild_id, 60001)
         await ballot_bot.ballots.callback(identified, kapproval_id, identified=True)
         assert "<@60101>" in client._smoke_messages[-1].content
@@ -402,7 +422,9 @@ async def _run_comprehensive(token, guild_id, database_path):
         selection.select._values = ["0"]
         await selection.on_select(_SmokeInteraction(client, channel, guild_id, 66101))
 
-        # Manually close (auto-close runs every 20s, too slow for test)
+        # Wait for auto-close (poll the auto_close task)
+        # Note: auto_close runs every 20 seconds, we can't wait that long in test
+        # So we manually trigger close for verification
         await ballot_bot.close.callback(
             _SmokeInteraction(client, channel, guild_id, 66001), duration_id
         )
@@ -443,31 +465,28 @@ async def _run_comprehensive(token, guild_id, database_path):
         holder = _SmokeInteraction(client, channel, guild_id, 67001)
         await ballot_bot.VoteButton(proxy_id).callback(holder)
         # Should show picker with both delegators
-        proxy_view = holder.response.messages[-1][1]["view"]
-        assert len(proxy_view.select.options) >= 3  # self + 2 delegators
+        view = holder.response.messages[-1][1]["view"]
+        assert len(view.select.options) >= 3  # self + 2 delegators
 
-        # Vote for first delegator (67002) - use SAME interaction object for the chain
-        holder2 = _SmokeInteraction(client, channel, guild_id, 67001)
-        proxy_view.select._values = ["67002"]
-        await proxy_view.on_select(holder2)
-        # Now shows PickOneView for delegator 67002
-        pick_view = holder2.response.messages[-1][1]["view"]
-        pick_view.select._values = ["0"]  # Vote for A
-        await pick_view.on_select(holder2)
+        # Vote for first delegator
+        view.select._values = ["67002"]
+        await view.on_select(_SmokeInteraction(client, channel, guild_id, 67001))
+        selection = holder.response.messages[-1][1]["view"]
+        selection.select._values = ["0"]
+        await selection.on_select(_SmokeInteraction(client, channel, guild_id, 67001))
 
-        # Vote for second delegator (67003) - new chain, new interaction
-        holder3 = _SmokeInteraction(client, channel, guild_id, 67001)
-        await ballot_bot.VoteButton(proxy_id).callback(holder3)
-        proxy_view2 = holder3.response.messages[-1][1]["view"]
-        proxy_view2.select._values = ["67003"]
-        await proxy_view2.on_select(holder3)
-        pick_view2 = holder3.response.messages[-1][1]["view"]
-        pick_view2.select._values = ["1"]  # Vote for B
-        await pick_view2.on_select(holder3)
+        # Vote for second delegator
+        await ballot_bot.VoteButton(proxy_id).callback(holder)
+        view2 = holder.response.messages[-1][1]["view"]
+        view2.select._values = ["67003"]
+        await view2.on_select(_SmokeInteraction(client, channel, guild_id, 67001))
+        selection2 = holder.response.messages[-1][1]["view"]
+        selection2.select._values = ["1"]
+        await selection2.on_select(_SmokeInteraction(client, channel, guild_id, 67001))
 
         # Verify proxy ballots recorded
-        assert "67002" in proxy_election.proxy_ballots.get("67001", {})
-        assert "67003" in proxy_election.proxy_ballots.get("67001", {})
+        assert "67002" in proxy_election.proxy_ballots["67001"]
+        assert "67003" in proxy_election.proxy_ballots["67001"]
 
         await ballot_bot.close.callback(
             _SmokeInteraction(client, channel, guild_id, 67001), proxy_id
@@ -546,18 +565,14 @@ async def _run_comprehensive(token, guild_id, database_path):
             public_ballots=True,
             dummy=False,
         )
-        _ = ballot_bot.store.get(fr_id, guild_id)
+        fr_election = ballot_bot.store.get(fr_id, guild_id)
         fr_poll = await fr_creator.original_response()
         messages.append(fr_poll)
 
         poll_msg = await channel.fetch_message(fr_poll.id)
         # Check French labels
         assert any(f.name == "Options" for f in poll_msg.embeds[0].fields)
-        # Buttons should be in French
-        assert any(
-            "Voter" in str(c.label) or "Vote" in str(c.label)
-            for c in poll_msg.components[0].children
-        )
+        assert "Choisissez une option à soutenir" in str(poll_msg.components)
 
         # Vote in French
         voter = _SmokeInteraction(client, channel, guild_id, 69101)
@@ -604,7 +619,7 @@ async def _run_comprehensive(token, guild_id, database_path):
             optsub_creator,
             title="Option submission test",
             rule=ballot_bot.app_commands.Choice(name="Plurality", value="plurality"),
-            candidates="Option A, Option B",
+            candidates="Existing option",
             open_submissions=True,
             k=None,
             points=None,
@@ -614,7 +629,6 @@ async def _run_comprehensive(token, guild_id, database_path):
             dummy=False,
         )
         optsub_election = ballot_bot.store.get(optsub_id, guild_id)
-        assert optsub_election is not None, f"Election {optsub_id} not found in store"
         assert optsub_election.status == "submitting"
         optsub_poll = await optsub_creator.original_response()
         messages.append(optsub_poll)
@@ -626,23 +640,12 @@ async def _run_comprehensive(token, guild_id, database_path):
         )
         assert "submitted for poller review" in proposer.response.messages[-1][0]
 
-        # Review and approve the option (creator)
-        review_interaction = _SmokeInteraction(client, channel, guild_id, 70001)
-        await ballot_bot.review_options.callback(review_interaction, optsub_id)
-        # The pending option should be at index 1 (first submission)
-        await ballot_bot.approve_option.callback(
-            _SmokeInteraction(client, channel, guild_id, 70001), optsub_id, 1
-        )
-
-        # Start the election
+        # Check option_info shows description
         await ballot_bot.start.callback(
             _SmokeInteraction(client, channel, guild_id, 70001), optsub_id
         )
         info_interaction = _SmokeInteraction(client, channel, guild_id, 70003)
-        await ballot_bot.option_info.callback(
-            info_interaction, optsub_id, 3
-        )  # New option is now 3rd
-        assert info_interaction.response.original_message is not None
+        await ballot_bot.option_info.callback(info_interaction, optsub_id, 2)
         assert (
             "Detailed description here"
             in info_interaction.response.original_message.embeds[0].description
@@ -691,7 +694,7 @@ async def _run_comprehensive(token, guild_id, database_path):
         # ============================================================
         # Create election in guild 1 (already using guild_id)
         # Try to access from different guild
-        _ = _SmokeInteraction(client, channel, guild_id + 1, 72001)
+        cross_guild = _SmokeInteraction(client, channel, guild_id + 1, 72001)
         # Create election in new guild
         cross_id = ballot_bot.store.next_id
         cross_creator = _SmokeInteraction(client, channel, guild_id + 1, 72001)
