@@ -46,9 +46,7 @@ async def _suggest_option(store, election, channel, name, description=None):
     message.embeds = [discord.Embed(title="Option submission")]
     channel.send = AsyncMock(return_value=message)
     channel.fetch_message = AsyncMock(return_value=message)
-    await bot.suggest.callback(
-        _interaction(201, channel), election.id, name, description
-    )
+    await bot.suggest.callback(_interaction(201, channel), election.id, name, description)
     return channel.send.await_args.kwargs["view"].children[0].callback
 
 
@@ -61,9 +59,7 @@ def test_proxy_commands_have_valid_descriptions():
         assert 1 <= len(command.description) <= 100
 
 
-def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(
-    tmp_path, monkeypatch
-):
+def test_proxy_delegation_counts_proxy_ballot_and_reverts_after_revocation(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store)
     election.ballots = {"100": "Alpha", "200": "Beta", "300": "Beta"}
@@ -166,9 +162,7 @@ def test_raw_but_ineffective_ballots_are_not_published_or_counted(tmp_path, monk
 
     election.status = "open"
     description_interaction = _interaction(99)
-    asyncio.run(
-        bot.describe_option.callback(description_interaction, election.id, 1, "Details")
-    )
+    asyncio.run(bot.describe_option.callback(description_interaction, election.id, 1, "Details"))
     assert election.option_descriptions == {"Alpha": "Details"}
 
 
@@ -201,9 +195,7 @@ def test_proxy_rejects_changes_after_election_is_closed(tmp_path, monkeypatch, t
     assert bot.tally(persisted) == tally_before
 
 
-def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(
-    tmp_path, monkeypatch
-):
+def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store)
     election.ballots = {"100": "Alpha"}
@@ -211,12 +203,8 @@ def test_proxy_holder_can_cast_different_ballots_for_multiple_delegators(
     monkeypatch.setattr(bot, "store", store)
     monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
 
-    assert asyncio.run(
-        bot._save_ballot(_interaction(100), election, "Beta", ballot_owner="200")
-    )
-    assert asyncio.run(
-        bot._save_ballot(_interaction(100), election, "Alpha", ballot_owner="300")
-    )
+    assert asyncio.run(bot._save_ballot(_interaction(100), election, "Beta", ballot_owner="200"))
+    assert asyncio.run(bot._save_ballot(_interaction(100), election, "Alpha", ballot_owner="300"))
 
     assert sorted(bot._get_proxy_effective_ballots(election)) == ["Alpha", "Alpha", "Beta"]
     persisted = Store(store.path).get(election.id)
@@ -293,9 +281,7 @@ def test_dummy_proxy_ranking_counts_one_ballot_with_tiers(tmp_path, monkeypatch)
     monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
     ranking = [["Alpha"], ["Beta"]]
 
-    assert asyncio.run(
-        bot._save_ballot(_interaction(100), election, ranking, ballot_owner="200")
-    )
+    assert asyncio.run(bot._save_ballot(_interaction(100), election, ranking, ballot_owner="200"))
 
     assert bot._get_proxy_effective_ballots(election) == [ranking]
 
@@ -358,9 +344,7 @@ def test_two_round_results_embed_shows_both_tallies(tmp_path, monkeypatch):
     embed = bot.results_embed(election, bot.tally(election))
     round_fields = {field.name: field.value for field in embed.fields}
 
-    assert round_fields["Round 1 — first-choice plurality"].endswith(
-        "`3.` **Gamma** — 2 votes"
-    )
+    assert round_fields["Round 1 — first-choice plurality"].endswith("`3.` **Gamma** — 2 votes")
     assert round_fields["Round 2 — runoff between the top two"].startswith(
         "`1.` **Beta** — 4 votes"
     )
@@ -413,9 +397,7 @@ def test_close_cancels_pending_refresh_and_rejects_new_refresh(tmp_path, monkeyp
     assert channel.send.await_count == 1
 
 
-def test_close_waits_for_in_flight_refresh_before_publishing_results(
-    tmp_path, monkeypatch
-):
+def test_close_waits_for_in_flight_refresh_before_publishing_results(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.sqlite3"))
     election = _election(store, message_id=123)
     election.ballots["100"] = "Alpha"
@@ -449,6 +431,7 @@ def test_close_waits_for_in_flight_refresh_before_publishing_results(
 
     message.edit = AsyncMock(side_effect=edit)
     channel.fetch_message = AsyncMock(return_value=message)
+
     async def send(**kwargs):
         edit_order.append("results")
 
@@ -492,6 +475,40 @@ def test_proxy_command_rejects_self_and_cycles(tmp_path, monkeypatch):
     regular_voter = _interaction(300)
     asyncio.run(bot.proxies.callback(regular_voter, election.id))
     assert "Only the creator" in regular_voter.response.send_message.await_args.args[0]
+
+
+def test_proxy_validates_guild_membership(tmp_path, monkeypatch):
+    """Test that proxy targets must be guild members when creating a new proxy."""
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store)
+    monkeypatch.setattr(bot, "store", store)
+
+    # Set up a guild with members on the interaction
+    guild = MagicMock()
+    guild.get_member = lambda mid: (
+        SimpleNamespace(display_name="MemberUser") if mid == 200 else None
+    )
+    # User 100 is in the guild (member 200), user 300 is NOT in the guild
+    interaction_in_guild = _interaction(100)
+    interaction_in_guild.guild = guild
+    interaction_not_in_guild = _interaction(100)
+    interaction_not_in_guild.guild = guild
+
+    # Target 200 IS a member of the guild - should succeed
+    asyncio.run(bot.proxy.callback(interaction_in_guild, election.id, "200"))
+    assert election.procurations == {"100": "200"}
+
+    # Reset election
+    election.procurations = {}
+
+    # Target 300 is NOT a member of the guild - should fail
+    asyncio.run(bot.proxy.callback(interaction_not_in_guild, election.id, "300"))
+    assert election.procurations == {}
+
+    # Error message should mention the guild membership
+    interaction_not_in_guild.response.send_message.assert_awaited_once_with(
+        "That user is not a member of this server.", ephemeral=True
+    )
 
 
 def test_proxy_voter_can_review_delegated_ballot_and_must_revoke_before_voting(
@@ -694,11 +711,19 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
 
         first_accept = _interaction(99, channel, manage_guild=True)
         first_accept.message = SimpleNamespace(
-            components=[SimpleNamespace(children=[SimpleNamespace(custom_id=first_view.children[0].custom_id)])]
+            components=[
+                SimpleNamespace(
+                    children=[SimpleNamespace(custom_id=first_view.children[0].custom_id)]
+                )
+            ]
         )
         second_reject = _interaction(99, channel, manage_guild=True)
         second_reject.message = SimpleNamespace(
-            components=[SimpleNamespace(children=[SimpleNamespace(custom_id=second_view.children[1].custom_id)])]
+            components=[
+                SimpleNamespace(
+                    children=[SimpleNamespace(custom_id=second_view.children[1].custom_id)]
+                )
+            ]
         )
         monkeypatch.setattr(bot, "_refresh_poll_message", AsyncMock())
         await first_view.children[0].callback(first_accept)
@@ -708,8 +733,7 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
         assert election.option_submitters == {"First proposal": "201"}
         assert not election.pending_options
         assert [
-            (proposal.name, proposal.review_status)
-            for proposal in election.option_submissions
+            (proposal.name, proposal.review_status) for proposal in election.option_submissions
         ] == [("First proposal", "approved"), ("Second proposal", "rejected")]
 
     asyncio.run(run_test())
@@ -767,9 +791,7 @@ def test_option_approval_enforces_limit_and_preserves_metadata(
 
 @pytest.mark.parametrize("approval_path", ["command", "button"])
 @pytest.mark.parametrize("failure", ["unauthorized", "wrong_status", "not_pending"])
-def test_option_approval_rejects_invalid_requests(
-    tmp_path, monkeypatch, approval_path, failure
-):
+def test_option_approval_rejects_invalid_requests(tmp_path, monkeypatch, approval_path, failure):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store, status="submitting")
     channel = MagicMock()
@@ -839,10 +861,15 @@ def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
     assert len(election.candidates) == 25
     assert len(election.pending_options) == 1
     assert sum(item.review_status == "approved" for item in election.option_submissions) == 1
-    assert sum(
-        "maximum of 25" in interaction.response.send_message.await_args.args[0]
-        for interaction in interactions
-    ) == 1
+    assert (
+        sum(
+            "maximum of 25" in interaction.response.send_message.await_args.args[0]
+            for interaction in interactions
+        )
+        == 1
+    )
+
+
 def test_option_review_buttons_parse_persistent_custom_ids(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store, status="submitting")
@@ -885,9 +912,7 @@ def test_setup_hook_registers_option_review_dynamic_items(monkeypatch):
     )
 
 
-def test_option_review_buttons_after_restart_only_change_encoded_submission(
-    tmp_path, monkeypatch
-):
+def test_option_review_buttons_after_restart_only_change_encoded_submission(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store, status="submitting")
     first = OptionSubmission(1, "First proposal", "First description", "201")
@@ -926,9 +951,7 @@ def test_option_review_buttons_after_restart_only_change_encoded_submission(
     assert refresh_poll.await_count == 1
 
 
-def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(
-    tmp_path, monkeypatch
-):
+def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(store, status="submitting")
     proposal = OptionSubmission(1, "Proposal", "", "201")
@@ -953,6 +976,7 @@ def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(
     asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(wrong_guild))
     assert election.pending_options == [proposal]
     assert "Election not found." in wrong_guild.response.send_message.await_args.args[0]
+
 
 def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
@@ -979,6 +1003,8 @@ def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
     response = interaction.response.send_message.await_args.args[0]
     assert response == "Rejected the option submission **Rejected idea**."
     assert "{option}" not in response
+
+
 def test_start_preserves_proposal_messages_when_rule_validation_fails(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.json"))
     election = _election(
@@ -1002,4 +1028,6 @@ def test_start_preserves_proposal_messages_when_rule_validation_fails(tmp_path, 
     persisted = Store(store.path).get(election.id)
     assert persisted.status == "submitting"
     assert persisted.proposal_message_ids == [701]
-    assert "More point values than candidates" in interaction.response.send_message.await_args.args[0]
+    assert (
+        "More point values than candidates" in interaction.response.send_message.await_args.args[0]
+    )
