@@ -3,6 +3,7 @@
 ## Français
 
 **Version :** 1.2 — **Date d'entrée en vigueur :** 22 décembre 2026
+
 **Responsable(s) du traitement :** [identité et adresse du ou des responsables du traitement, y compris l'administrateur du serveur si applicable]
 
 **Contact pour les données personnelles :** [adresse e-mail de contact]
@@ -34,6 +35,7 @@ Après clôture, le créateur du sondage ou une personne ayant la permission **G
 ### Destinataires et transferts
 
 Les données sont accessibles à l'exploitant et aux personnes autorisées à administrer l'hébergement, la base SQLite, ses fichiers WAL/SHM et les sauvegardes. Discord traite les interactions et messages selon ses propres conditions et politiques. Le code du bot utilise whalrus pour effectuer localement les calculs de dépouillement ; il ne transmet pas les bulletins à whalrus.
+
 **Hébergeur, pays d'hébergement, sous-traitants et éventuels transferts hors EEE :** [à compléter pour l'instance]. Le responsable doit vérifier les garanties requises par le RGPD pour tout transfert international.
 
 ### Conservation et sécurité — état actuel à vérifier
@@ -57,6 +59,7 @@ Toute modification de cette politique doit être publiée et datée. Contact : *
 ## English
 
 **Version:** 1.2 — **Effective date:** 22 December 2026
+
 **Controller(s):** [identity and address of the controller(s), including the server administrator if applicable]
 
 **Privacy contact:** [contact email]
@@ -88,6 +91,7 @@ After closure, the poll creator or someone with **Manage Server** permission may
 ### Recipients and transfers
 
 Data is accessible to the operator and people authorized to administer the host, SQLite database, its WAL/SHM files, and backups. Discord processes interactions and messages under its own terms and policies. DOVE uses whalrus for local tally calculations; the bot does not send ballots to whalrus.
+
 **Hosting provider, hosting country, processors, and any transfers outside the EEA:** [complete for this deployment]. The controller must verify GDPR safeguards for international transfers.
 
 ### Retention and security — current behavior to review
