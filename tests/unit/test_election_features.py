@@ -949,7 +949,7 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
 
         stale = _interaction(99, channel, manage_guild=True)
         await bot.AcceptOptionButton(election.id, 999).callback(stale)
-        assert "No pending option submission" in stale.response.send_message.await_args.args[0]
+        assert "No pending option submission" in stale.followup.send.await_args.args[0]
         assert len(election.pending_options) == 2
 
         first_accept = _interaction(99, channel, manage_guild=True)
@@ -1014,7 +1014,7 @@ def test_option_approval_enforces_limit_and_preserves_metadata(
         return proposal, interaction
 
     proposal, interaction = asyncio.run(run())
-    response = interaction.response.send_message.await_args.args[0]
+    response = interaction.followup.send.await_args.args[0]
     if candidate_count == 25:
         assert "maximum of 25" in response
         assert len(election.candidates) == 25
@@ -1067,7 +1067,7 @@ def test_option_approval_rejects_invalid_requests(tmp_path, monkeypatch, approva
     assert election.option_submitters == {}
     assert election.option_descriptions == {}
     assert proposal.review_status is None
-    response = interaction.response.send_message.await_args.args[0]
+    response = interaction.followup.send.await_args.args[0]
     assert response
     if failure == "unauthorized":
         assert "Only the creator" in response
@@ -1106,7 +1106,7 @@ def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
     assert sum(item.review_status == "approved" for item in election.option_submissions) == 1
     assert (
         sum(
-            "maximum of 25" in interaction.response.send_message.await_args.args[0]
+            "maximum of 25" in interaction.followup.send.await_args.args[0]
             for interaction in interactions
         )
         == 1
@@ -1208,12 +1208,12 @@ def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(tmp
     unauthorized = _interaction(201)
     asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(unauthorized))
     assert election.pending_options == [proposal]
-    assert "Only the creator" in unauthorized.response.send_message.await_args.args[0]
+    assert "Only the creator" in unauthorized.followup.send.await_args.args[0]
 
     stale = _interaction(99)
     asyncio.run(bot.RejectOptionButton(election.id, 999).callback(stale))
     assert election.pending_options == [proposal]
-    assert "No pending option submission" in stale.response.send_message.await_args.args[0]
+    assert "No pending option submission" in stale.followup.send.await_args.args[0]
 
     wrong_guild = _interaction(99)
     wrong_guild.guild_id = 2
@@ -1244,7 +1244,7 @@ def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
 
     asyncio.run(reject_button.callback(interaction))
 
-    response = interaction.response.send_message.await_args.args[0]
+    response = interaction.followup.send.await_args.args[0]
     assert response == "Rejected the option submission **Rejected idea**."
     assert "{option}" not in response
 
@@ -1576,3 +1576,60 @@ def test_proxy_button_lets_the_holder_be_changed_when_the_server_allows_it(tmp_p
     reply = pressed.response.send_message.await_args
     assert reply.args == ("<@200> has your proxy. Choose someone else or revoke it.",)
     assert len(reply.kwargs["view"].children) == 2
+
+
+@pytest.mark.parametrize("action", ["suggest", "approve_option", "reject_option", "accept_button"])
+def test_option_actions_acknowledge_before_saving(tmp_path, monkeypatch, action):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    channel = MagicMock()
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+    interaction = _interaction(99, channel)
+    events = []
+    interaction.response.defer.side_effect = lambda **kwargs: events.append(("defer", kwargs))
+
+    async def run():
+        await _suggest_option(store, election, channel, "First idea")
+        save = store.save
+
+        async def recorded_save():
+            events.append("save")
+            await save()
+
+        monkeypatch.setattr(store, "save", recorded_save)
+        if action == "suggest":
+            await bot.suggest.callback(interaction, election.id, "Second idea", None)
+        elif action == "accept_button":
+            await bot.AcceptOptionButton(election.id, 1).callback(interaction)
+        else:
+            await getattr(bot, action).callback(interaction, election.id, 1)
+
+    asyncio.run(run())
+
+    assert events[:2] == [("defer", {"ephemeral": True}), "save"]
+    interaction.response.send_message.assert_not_awaited()
+    interaction.followup.send.assert_awaited_once()
+
+
+def test_suggestion_that_cannot_be_posted_is_explained_and_still_reviewable(
+    tmp_path, monkeypatch
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+    channel = MagicMock()
+    channel.send = AsyncMock(
+        side_effect=discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "Blocked")
+    )
+    interaction = _interaction(201, channel)
+
+    asyncio.run(bot.suggest.callback(interaction, election.id, "New option", None))
+
+    text = interaction.followup.send.await_args.args[0]
+    assert "couldn't be posted" in text and "/election review_options" in text
+    assert [item.name for item in election.pending_options] == ["New option"]
+    assert election.proposal_message_ids == []
+    asyncio.run(bot.approve_option.callback(_interaction(99, channel), election.id, 1))
+    assert election.candidates[-1] == "New option"

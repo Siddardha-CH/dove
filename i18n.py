@@ -21,6 +21,7 @@ _FR = {
     "This election is not accepting option submissions.": "Cette élection n'accepte pas les propositions d'options.",
     "That option is already on the ballot or awaiting review.": "Cette option figure déjà sur le bulletin ou est en attente d'examen.",
     "This election has reached the limit of 100 pending option submissions.": "Cette élection a atteint la limite de 100 propositions en attente.",
+    "Option **{option}** was submitted (submission #{number}), but it couldn't be posted in the poll's channel. Tell the poll creator, who can review it with `/election review_options`.": "L'option **{option}** a été soumise (proposition n°{number}), mais n'a pas pu être publiée dans le salon du sondage. Prévenez le créateur du sondage, qui peut l'examiner avec `/election review_options`.",
     "Option **{option}** submitted for poller review (submission #{number}).": "L'option **{option}** a été soumise pour examen (proposition n°{number}).",
     "There are no pending option submissions.": "Aucune proposition d'option n'est en attente.",
     "Options can only be approved before voting starts.": "Les options ne peuvent être approuvées qu'avant le début du vote.",

@@ -1430,13 +1430,15 @@ async def _review_option(
         return await interaction.response.send_message(
             _t(interaction.guild_id, "Election not found."), ephemeral=True
         )
+    # Reviewing saves and edits messages, which can take more than Discord's 3 seconds.
+    await interaction.response.defer(ephemeral=True)
     proposal, error = await _apply_option_review(interaction, e, submission_id, accept=accept)
     if error:
-        return await interaction.response.send_message(error, ephemeral=True)
+        return await interaction.followup.send(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
     if accept:
         await _refresh_poll_message(interaction.client, e)
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             _t(
                 e.guild_id,
                 "Option **{option}** approved and added to the ballot.",
@@ -1444,7 +1446,7 @@ async def _review_option(
             ),
             ephemeral=True,
         )
-    await interaction.response.send_message(
+    await interaction.followup.send(
         _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
         ephemeral=True,
     )
@@ -1824,25 +1826,27 @@ async def suggest(
     e = await _get(interaction, election_id)
     if not e:
         return
+    # Saving and posting the proposal can take more than Discord's 3 seconds.
+    await interaction.response.defer(ephemeral=True)
     if e.status not in ("submitting", "nominating"):
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             _t(e.guild_id, "This election is not accepting option submissions."), ephemeral=True
         )
     try:
         name = v.parse_candidate_name(option)
     except v.BallotError as err:
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             f"❌ {i18n.ballot_error(err, i18n.language_for(store, e.guild_id))}", ephemeral=True
         )
     if any(candidate.lower() == name.lower() for candidate in e.candidates) or any(
         item.name.lower() == name.lower() for item in e.pending_options
     ):
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             _t(e.guild_id, "That option is already on the ballot or awaiting review."),
             ephemeral=True,
         )
     if len(e.pending_options) >= 100:
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             _t(
                 e.guild_id, "This election has reached the limit of 100 pending option submissions."
             ),
@@ -1881,16 +1885,30 @@ async def suggest(
     view.add_item(RejectOptionButton(e.id, proposal.id))
 
     # Post to the channel
-    channel = interaction.client.get_channel(
-        e.channel_id
-    ) or await interaction.client.fetch_channel(e.channel_id)
-    message = await channel.send(embed=em, view=view)
+    try:
+        channel = interaction.client.get_channel(
+            e.channel_id
+        ) or await interaction.client.fetch_channel(e.channel_id)
+        message = await channel.send(embed=em, view=view)
+    except DISCORD_ERRORS as exc:
+        log.warning("Couldn't post option submission %s: %s", proposal.id, exc)
+        return await interaction.followup.send(
+            _t(
+                e.guild_id,
+                "Option **{option}** was submitted (submission #{number}), but it couldn't be "
+                "posted in the poll's channel. Tell the poll creator, who can review it with "
+                "`/election review_options`.",
+                option=name,
+                number=proposal_id,
+            ),
+            ephemeral=True,
+        )
     proposal.message_id = message.id
     # Track this message ID so we can wipe it on start
     e.proposal_message_ids.append(message.id)
     await store.save()
 
-    await interaction.response.send_message(
+    await interaction.followup.send(
         _t(
             e.guild_id,
             "Option **{option}** submitted for poller review (submission #{number}).",
@@ -1924,7 +1942,7 @@ async def _update_submission_message(bot: commands.Bot, e: Election, proposal: O
             inline=True,
         )
         await message.edit(embed=embed, view=None)
-    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+    except DISCORD_ERRORS as exc:
         log.warning("Couldn't update option submission %s: %s", proposal.id, exc)
 
 
@@ -1987,12 +2005,13 @@ async def approve_option(interaction: discord.Interaction, election_id: int, sub
     e = await _get(interaction, election_id)
     if not e:
         return
+    await interaction.response.defer(ephemeral=True)
     proposal, error = await _apply_option_review(interaction, e, submission_id, accept=True)
     if error:
-        return await interaction.response.send_message(error, ephemeral=True)
+        return await interaction.followup.send(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
     schedule_refresh(interaction.client, e)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         _t(
             e.guild_id,
             "Approved **{option}** and added it to the public ballot.",
@@ -2013,11 +2032,12 @@ async def reject_option(interaction: discord.Interaction, election_id: int, subm
     e = await _get(interaction, election_id)
     if not e:
         return
+    await interaction.response.defer(ephemeral=True)
     proposal, error = await _apply_option_review(interaction, e, submission_id, accept=False)
     if error:
-        return await interaction.response.send_message(error, ephemeral=True)
+        return await interaction.followup.send(error, ephemeral=True)
     await _update_submission_message(interaction.client, e, proposal)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         _t(e.guild_id, "Rejected the option submission **{option}**.", option=proposal.name),
         ephemeral=True,
     )

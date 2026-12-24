@@ -658,7 +658,7 @@ async def _run_comprehensive(token, guild_id, database_path):
         await ballot_bot.suggest.callback(
             proposer, optsub_id, "New option", "Detailed description here"
         )
-        assert "submitted for poller review" in proposer.response.messages[-1][0]
+        assert "submitted for poller review" in proposer.followup_messages[-1][0]
 
         submission = optsub_election.pending_options[-1]
         await ballot_bot.approve_option.callback(

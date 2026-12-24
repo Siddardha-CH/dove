@@ -245,7 +245,7 @@ async def _run_smoke(token, guild_id, database_path):
         messages.append(await channel.fetch_message(election.pending_options[-1].message_id))
         duplicate = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.suggest.callback(duplicate, election_id, "community garden")
-        assert "already on the ballot" in duplicate.response.messages[-1][0]
+        assert "already on the ballot" in duplicate.followup_messages[-1][0]
         assert [candidate.name for candidate in election.pending_options] == [
             "Community garden",
             "Discarded idea",

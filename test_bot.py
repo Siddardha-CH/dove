@@ -40,7 +40,7 @@ def fake_interaction(uid, guild=1):
 
 
 def last_text(i):
-    c = i.response.send_message.call_args
+    c = i.followup.send.call_args or i.response.send_message.call_args
     return c.args[0] if c.args else c.kwargs.get("content", "")
 
 
