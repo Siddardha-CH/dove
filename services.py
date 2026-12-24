@@ -66,6 +66,7 @@ async def create_election(
     start_at: str | None = None,
     manual_start: bool = False,
     max_suggestions: int | None = None,
+    eligible_role_id: int | None = None,
 ) -> Election:
     spec = v.RULES[rule_key]
     scheduled_start = _parse_start_at(start_at)
@@ -121,6 +122,7 @@ async def create_election(
         ),
         starts_at=scheduled_start,
         max_suggestions=max_suggestions,
+        eligible_role_id=eligible_role_id,
     )
 
 
@@ -226,10 +228,10 @@ def suggest_option(
     return submission
 
 
-def _drop_proxy(election: Election, giver_id: str) -> str | None:
+def _drop_proxy(election: Election, giver_id: str, *, by_giver: bool = True) -> str | None:
     """Remove a voter's proxy, with any ballot its holder cast. Return the holder."""
     holder = election.procurations.pop(giver_id, None)
-    if holder is not None:
+    if holder is not None and by_giver:
         revocations = election.proxy_revocations.get(giver_id, 0)
         election.proxy_revocations[giver_id] = revocations + 1
     if holder is not None and holder in election.proxy_ballots:
@@ -303,6 +305,8 @@ def give_proxy(
         raise v.BallotError("You can't give your proxy to a bot.")
     if election.procurations.get(giver_id) == holder_id:
         raise v.BallotError("This person already has your proxy.")
+    if giver_id in election.proxy_declines.get(holder_id, []):
+        raise v.BallotError("This person declined your proxy in this poll. Choose someone else.")
     check_can_give_proxy(election, giver_id, max_revocations)
     if list(election.procurations.values()).count(holder_id) >= max_received:
         raise v.BallotError(
@@ -326,3 +330,23 @@ def revoke_proxy(election: Election, giver_id: str) -> str:
     if giver_id not in election.procurations:
         raise v.BallotError("You haven't given anyone your proxy.")
     return _drop_proxy(election, giver_id)
+
+
+def decline_proxy(election: Election, holder_id: str, giver_id: str) -> None:
+    """Refuse a proxy received, and further ones from this voter in this poll.
+
+    It doesn't count as a revocation: the voter can still choose someone else.
+    """
+    check_proxies_can_change(election)
+    if election.procurations.get(giver_id) != holder_id:
+        raise v.BallotError("You no longer have this person's proxy.")
+    _drop_proxy(election, giver_id, by_giver=False)
+    election.proxy_declines.setdefault(holder_id, []).append(giver_id)
+
+
+def accept_proxy_again(election: Election, holder_id: str, giver_id: str) -> None:
+    """Let a voter whose proxy was declined offer it again."""
+    check_proxies_can_change(election)
+    if giver_id not in election.proxy_declines.get(holder_id, []):
+        raise v.BallotError("You haven't declined this person's proxy in this poll.")
+    election.proxy_declines[holder_id].remove(giver_id)

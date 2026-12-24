@@ -255,6 +255,14 @@ _FR = {
     "Poll deleted.": "Sondage supprimé.",
     "Delete the poll": "Supprimer le sondage",
     "Delete **{title}** and all its ballots? Messages already posted stay in the channel. This can't be undone.": "Supprimer **{title}** et tous ses bulletins ? Les messages déjà publiés restent dans le salon. C'est irréversible.",
+    "This person declined your proxy in this poll. Choose someone else.": "Cette personne a refusé votre procuration dans ce sondage. Choisissez quelqu'un d'autre.",
+    "You haven't declined this person's proxy in this poll.": "Vous n'avez pas refusé la procuration de cette personne dans ce sondage.",
+    "Only members with the role {role} can vote in this poll.": "Seuls les membres ayant le rôle {role} peuvent voter dans ce sondage.",
+    "{holder} declined your proxy for the poll **{title}**. Vote yourself, or give your proxy to someone else.": "{holder} a refusé votre procuration pour le sondage **{title}**. Votez vous-même ou donnez-la à quelqu'un d'autre.",
+    "You declined this proxy. You no longer vote for this person.": "Vous avez refusé cette procuration. Vous ne votez plus pour cette personne.",
+    "Decline this proxy": "Refuser cette procuration",
+    "{giver} can give you their proxy again in this poll.": "{giver} peut de nouveau vous donner sa procuration dans ce sondage.",
+    "Who can vote": "Qui peut voter",
 }
 
 

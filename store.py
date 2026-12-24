@@ -212,6 +212,10 @@ class Election:
     procurations: dict[str, str] = field(default_factory=dict)
     # How many times each voter revoked or changed their proxy.
     proxy_revocations: dict[str, int] = field(default_factory=dict)
+    # Voters whose proxy each member declined, and who can't give it to them again.
+    proxy_declines: dict[str, list[str]] = field(default_factory=dict)
+    # Only members with this role can vote. None: everyone.
+    eligible_role_id: int | None = None
     proxy_ballots: _TrackedProxyBallots = field(
         default_factory=lambda: _TrackedProxyBallots({}, lambda _: None)
     )

@@ -1156,6 +1156,7 @@ def test_setup_hook_registers_option_review_dynamic_items(monkeypatch):
         bot.VoteButton,
         bot.MyBallotButton,
         bot.ProxyButton,
+        bot.DeclineProxyButton,
         bot.SuggestButton,
         bot.CloseButton,
         bot.AcceptOptionButton,
@@ -2046,3 +2047,78 @@ def test_commands_fit_discord_limits():
         payload = group.to_dict(bot.bot.tree)
         assert len(payload["options"]) <= 25
         assert size(payload) <= 8000
+
+
+@pytest.mark.parametrize("route", ["button", "command"])
+def test_holder_can_decline_a_proxy_and_later_accept_it(tmp_path, monkeypatch, route):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    election = _election(store, message_id=77)
+    monkeypatch.setattr(bot, "store", store)
+    asyncio.run(bot.proxy.callback(_interaction(100), election.id, _member(200)))
+    election.proxy_ballots["200"] = {"100": "Alpha"}
+
+    stranger = _interaction(300)
+    asyncio.run(bot.DeclineProxyButton(election.id, "100").callback(stranger))
+    assert election.procurations == {"100": "200"}
+
+    holder = _interaction(200)
+    if route == "button":
+        holder.guild_id = None  # a direct message has no server
+        match = bot.DeclineProxyButton.__discord_ui_compiled_template__.fullmatch(
+            f"proxy:decline:{election.id}:100"
+        )
+        button = asyncio.run(bot.DeclineProxyButton.from_custom_id(holder, None, match))
+        asyncio.run(button.callback(holder))
+        assert holder.edit_original_response.await_args.kwargs == {"view": None}
+    else:
+        asyncio.run(bot.decline_proxy.callback(holder, election.id, _member(100)))
+    assert "You declined this proxy" in holder.followup.send.await_args.args[0]
+    assert "User 200 declined your proxy" in holder.direct_messages[100][0]
+
+    saved = Store(path).get(election.id)
+    assert (saved.procurations, saved.proxy_ballots, saved.proxy_revocations) == ({}, {}, {})
+    assert saved.proxy_declines == {"200": ["100"]}
+
+    again = _interaction(100)
+    asyncio.run(bot.proxy.callback(again, election.id, _member(200)))
+    assert "declined your proxy" in again.response.send_message.await_args.args[0]
+    asyncio.run(bot.proxy.callback(_interaction(101), election.id, _member(200)))
+    asyncio.run(bot.proxy.callback(_interaction(100), election.id, _member(300)))
+    assert election.procurations == {"101": "200", "100": "300"}
+
+    undo = _interaction(200)
+    asyncio.run(bot.decline_proxy.callback(undo, election.id, _member(100), undo=True))
+    assert "can give you their proxy again" in undo.followup.send.await_args.args[0]
+    assert election.proxy_declines == {"200": []}
+
+
+def test_only_members_with_the_eligible_role_can_vote_or_give_a_proxy(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, eligible_role_id=5)
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "schedule_refresh", lambda *_: None)
+
+    def member(user_id, *roles):
+        interaction = _interaction(user_id)
+        interaction.user.roles = [SimpleNamespace(id=role) for role in roles]
+        return interaction
+
+    assert any("<@&5>" in field.value for field in bot.poll_embed(election).fields)
+    refused = [member(100, 1) for _ in range(4)]
+    asyncio.run(bot.VoteButton(election.id).callback(refused[0]))
+    asyncio.run(bot._save_ballot(refused[1], election, "Alpha"))
+    asyncio.run(bot.proxy.callback(refused[2], election.id, _member(200)))
+    asyncio.run(bot.ProxyButton(election.id).callback(refused[3]))
+    for interaction in refused:
+        assert "<@&5>" in interaction.response.send_message.await_args.args[0]
+    assert election.ballots == {} and election.procurations == {}
+
+    asyncio.run(bot._save_ballot(member(101, 1, 5), election, "Alpha"))
+    asyncio.run(bot.proxy.callback(member(102, 5), election.id, _member(100)))
+    holder = member(100, 1)
+    asyncio.run(bot.VoteButton(election.id).callback(holder))
+    choices = holder.followup.send.await_args.kwargs["view"].children[0].options
+    assert [option.value for option in choices] == ["102"]
+    asyncio.run(bot._save_ballot(holder, election, "Beta", "102"))
+    assert dict(bot.effective_ballots(election)) == {"101": "Alpha", "102": "Beta"}
