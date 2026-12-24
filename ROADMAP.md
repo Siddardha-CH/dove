@@ -4,33 +4,21 @@ What to do next on DOVE, in order, for whoever picks it up (human or agent). `CL
 
 Written on 24 December 2026. Check it against `gh issue list` and `gh pr list` before starting, and trust GitHub if they disagree.
 
-## 1. Ship `fix/closing-results`
+## 1. Ship `fix/closing-results` (done)
 
-One branch with all the audit fixes and new features, 27 issues in total. If it is already merged, go to step 2.
-
-- Only the owner merges it: merging to `main` deploys to production.
-- The live Discord tests don't run on pull requests. Run them locally on the last commit before the merge (`README_TESTING.md`). If they fail on `main`, nothing is deployed.
-- Once merged, check that the release workflow deployed, and that the issues listed in the pull request are closed.
+Merged and deployed on 24 December 2026 (#132).
 
 ## 2. Decisions only the owner can make
 
-Don't choose for them, and don't write code for these first. Ask, with a recommendation.
-
-| Issue | Decision needed |
-|---|---|
-| #116 | How tied and unlisted options count in Bucklin, IRV and two-round (and Coombs and Kim-Roush) |
-| #117 | Which version of Majority Judgment, Nanson, Coombs and Schulze to use. The issue suggests one for the first two |
-| French text | A native speaker should read `i18n.py`: every message was rewritten |
+A native French speaker should read `i18n.py` and the French texts in `voting.py`: every message was rewritten.
 
 `PRIVACY.md` and `TERMS.md` are templates with blanks on purpose: the completed versions are the ones the owner published in the Discord developer portal. When `PRIVACY.md` changes, remind the owner to update the published version.
 
-## 3. Voting rules, once decided (#116, then #117)
+## 3. Voting rules (#116, #117) (done)
 
-Do both on one branch, since they touch the same rules in `voting.py`.
-
-- First add fixed examples with winners checked by hand for all 23 methods. `fuzz.py` only checks that there is a winner. This part needs no decision and can start now, except for the cases the two issues dispute.
-- Results are computed again from the ballots each time they are shown. Changing a rule can therefore change the winner of a poll that is already closed. Agree with the owner how to handle old polls before changing a rule.
-- Describe the chosen version in `/election learn`, in both languages, and fix the Copeland description (#117).
+- The owner's choices: split votes tied for first (IRV, two-round), no Bucklin support for options left out, median removal for Majority Judgment, "at or below the average" for Nanson, Coombs stops at a majority of first choices, Schulze keeps margins.
+- Each poll stores the `rules_version` it was created with, and `voting.py` keeps every version. To change a method again, raise `CURRENT_RULES` and list the method in `_CHANGED_RULES`. Never change how an existing version counts.
+- `tests/unit/test_voting_examples.py` has examples worked out by hand for all 23 methods, and `tests/unit/test_rule_versions.py` covers the cases where the versions differ.
 
 ## 4. Dependency updates (#120 to #124)
 

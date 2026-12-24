@@ -132,6 +132,7 @@ async def create_election(
         max_suggestions=max_suggestions,
         eligible_role_id=eligible_role_id,
         reminder_minutes=reminder_minutes,
+        rules_version=v.CURRENT_RULES,
     )
 
 
