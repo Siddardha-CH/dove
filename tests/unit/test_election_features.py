@@ -1633,3 +1633,71 @@ def test_suggestion_that_cannot_be_posted_is_explained_and_still_reviewable(
     assert election.proposal_message_ids == []
     asyncio.run(bot.approve_option.callback(_interaction(99, channel), election.id, 1))
     assert election.candidates[-1] == "New option"
+
+
+@pytest.mark.parametrize("status", ["submitting", "nominating", "draft", "scheduled", "open"])
+@pytest.mark.parametrize("change", ["describe", "language", "approve"])
+def test_changes_before_voting_starts_update_the_poll_message(
+    tmp_path, monkeypatch, status, change
+):
+    if change == "approve" and status not in ("submitting", "nominating"):
+        pytest.skip("options can only be approved while submissions are open")
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status=status, message_id=123)
+    _election(store, status="closed", message_id=124)
+    _election(store, status="cancelled", message_id=125)
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_update_submission_message", AsyncMock())
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(bot.asyncio, "sleep", lambda _: real_sleep(0))
+    message = MagicMock(edit=AsyncMock())
+    channel = MagicMock(fetch_message=AsyncMock(return_value=message))
+    interaction = _interaction(99, channel, manage_guild=True)
+
+    async def run():
+        if change == "describe":
+            await bot.describe_option.callback(interaction, election.id, 1, "Details")
+        elif change == "language":
+            french = SimpleNamespace(value="fr")
+            await bot.set_language.callback(interaction, french)
+        else:
+            election.pending_options.append(OptionSubmission(1, "New option", "", "201"))
+            await bot.approve_option.callback(interaction, election.id, 1)
+        await asyncio.gather(*bot._refresh_tasks.values())
+
+    asyncio.run(run())
+
+    channel.fetch_message.assert_awaited_once_with(123)
+    content = str(message.edit.await_args.kwargs["embed"].to_dict())
+    expected = {"describe": "option_info", "language": "Règle", "approve": "New option"}
+    assert expected[change] in content
+
+
+def test_starting_a_poll_cancels_an_outdated_refresh(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="draft", message_id=123)
+    monkeypatch.setattr(bot, "store", store)
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(bot.asyncio, "sleep", lambda _: real_sleep(0))
+    in_flight = asyncio.Event()
+    shown = []
+
+    async def edit(**kwargs):
+        if not in_flight.is_set():
+            in_flight.set()
+            await real_sleep(0.05)
+        shown.append([item.item.custom_id for item in kwargs["view"].children])
+
+    channel = MagicMock(fetch_message=AsyncMock(return_value=MagicMock(edit=edit)))
+    interaction = _interaction(99, channel)
+
+    async def run():
+        bot.schedule_refresh(interaction.client, election)
+        await in_flight.wait()
+        await bot.start.callback(interaction, election.id)
+        await real_sleep(0.1)
+
+    asyncio.run(run())
+
+    assert len(shown) == 1
+    assert f"ballot:vote:{election.id}" in shown[0]

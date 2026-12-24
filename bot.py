@@ -544,9 +544,19 @@ def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
 # ============================================================================
 # Voting UI
 # ============================================================================
+async def _cancel_refresh(e: Election):
+    """Stop a scheduled refresh, whose outdated edit could land after a newer one."""
+    task = _refresh_tasks.get(e.id)
+    if task is not None and task is not asyncio.current_task():
+        _refresh_tasks.pop(e.id)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def _refresh_poll_message(bot: commands.Bot, e: Election):
     if not e.message_id:
         return
+    await _cancel_refresh(e)
     try:
         channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
         msg = await channel.fetch_message(e.message_id)
@@ -582,7 +592,7 @@ _refresh_tasks: dict[int, asyncio.Task] = {}
 
 def schedule_refresh(bot: commands.Bot, e: Election):
     """Debounced: at most one message edit every few seconds per election."""
-    if not e.is_open:
+    if not e.is_open and not services.is_not_started(e):
         return
     if e.id in _refresh_tasks and not _refresh_tasks[e.id].done():
         return
@@ -1572,10 +1582,7 @@ async def close_election(bot: commands.Bot, e: Election):
             return
         previous_order = e.ballot_order
         services.close_election(e)
-        refresh_task = _refresh_tasks.pop(e.id, None)
-        if refresh_task is not None and refresh_task is not asyncio.current_task():
-            refresh_task.cancel()
-            await asyncio.gather(refresh_task, return_exceptions=True)
+        await _cancel_refresh(e)
         _ensure_ballot_order(e)
         try:
             await store.save()
@@ -2709,8 +2716,7 @@ async def set_language(interaction: discord.Interaction, language: app_commands.
         )
     await store.set_guild_setting(interaction.guild_id, "language", language.value)
     for active_election in store.in_guild(interaction.guild_id):
-        if active_election.is_open:
-            schedule_refresh(interaction.client, active_election)
+        schedule_refresh(interaction.client, active_election)
     language_name = _t(interaction.guild_id, "French" if language.value == "fr" else "English")
     await interaction.response.send_message(
         _t(
