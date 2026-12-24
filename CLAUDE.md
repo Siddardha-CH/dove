@@ -2,6 +2,8 @@
 
 Discord bot for polls with 23 voting methods. Tallies are computed by `whalrus`. Production runs Python 3.13.
 
+`ROADMAP.md` says what to work on next and what needs a decision from the owner.
+
 ## Commands
 
 - `make check`: everything CI runs without Discord (lint, `fuzz.py`, unit tests, `test_bot.py`). Takes a few seconds; run it before calling a change done.
@@ -22,7 +24,8 @@ Discord bot for polls with 23 voting methods. Tallies are computed by `whalrus`.
 - **Merging or pushing to `main` deploys to production.** So does running the release workflow on `main`. A `v*.*.*` tag publishes a release.
 - `elections.json` is a SQLite database despite its name, with `-wal`/`-shm` files beside it. It holds real ballots: never edit, delete or commit it.
 - New `Election` fields need defaults, and data saved by older versions must still load. Add a test in `tests/unit/test_store.py`.
-- The English text *is* the translation key. Changing a message means updating its key in `_FR`; new `BallotError` messages also go in `ballot_error()`. A missing entry fails silently, not with an error.
+- The English text *is* the translation key. Changing a message means updating its key in `_FR`; `BallotError` messages with a variable part go in `ballot_error()`. A missing entry shows English at run time; `tests/unit/test_i18n.py` catches it.
+- Say "poll" and "option" (never "election" or "candidate") in messages, in plain words.
 - Ballots are private. Don't log them, and keep anonymous publication anonymous.
 - New top-level modules must be added to the `COPY` line in `Dockerfile`.
 - Lint with ruff, but don't run `ruff format`: the codebase isn't formatted with it.

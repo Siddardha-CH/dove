@@ -28,7 +28,9 @@ def test_shutdown_waits_for_a_scheduled_start(monkeypatch):
         election = SimpleNamespace(
             id=1, status="scheduled", starts_at=1, closes_at=None, procurations={}
         )
-        fake_store = SimpleNamespace(open_elections=lambda: [election], save=AsyncMock())
+        fake_store = SimpleNamespace(
+            open_elections=lambda: [election], unpublished_elections=list, save=AsyncMock()
+        )
         events = []
 
         async def refresh(*_):

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from datetime import datetime
 
 import voting as v
-from store import Election, Store
+from store import Election, OptionSubmission, Store
 
 
 def _parse_start_at(value: str | None) -> float | None:
@@ -16,12 +17,12 @@ def _parse_start_at(value: str | None) -> float | None:
     try:
         start_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError as exc:
-        raise v.BallotError("Start time must be an ISO 8601 date-time with a timezone.") from exc
+        raise v.BallotError("Write the start time like `2026-12-25T18:00+00:00`.") from exc
     if start_at.tzinfo is None or start_at.utcoffset() is None:
-        raise v.BallotError("Start time must include a timezone, such as +00:00.")
+        raise v.BallotError("Add a timezone to the start time, such as `+00:00`.")
     timestamp = start_at.timestamp()
     if timestamp <= time.time():
-        raise v.BallotError("Start time must be in the future.")
+        raise v.BallotError("The start time must be in the future.")
     return timestamp
 
 
@@ -36,15 +37,20 @@ def build_rule_options(
     if "k" in spec.needs:
         kk = k or 1
         if kk >= count:
-            raise v.BallotError(f"k must be smaller than the number of candidates ({count}).")
+            raise v.BallotError(f"`k` must be smaller than the number of options ({count}).")
         options["k"] = kk
     if "points" in spec.needs:
         if not points:
-            raise v.BallotError("This rule needs the `points` option, e.g. `5,3,1`.")
+            raise v.BallotError("This method needs `points`, like `5,3,1`.")
         options["points"] = v.parse_points(points, count)
     if "max_grade" in spec.needs:
         options["max_grade"] = max_grade
     return options
+
+
+def _check_reminder(reminder_minutes: int | None, duration_minutes: float | None) -> None:
+    if reminder_minutes and (not duration_minutes or reminder_minutes >= duration_minutes):
+        raise v.BallotError("The reminder must come after voting opens and before it closes.")
 
 
 async def create_election(
@@ -65,13 +71,18 @@ async def create_election(
     dummy: bool = False,
     start_at: str | None = None,
     manual_start: bool = False,
+    max_suggestions: int | None = None,
+    eligible_role_id: int | None = None,
+    reminder_minutes: int | None = None,
 ) -> Election:
+    _check_reminder(reminder_minutes, duration_minutes)
     spec = v.RULES[rule_key]
     scheduled_start = _parse_start_at(start_at)
     if open_submissions and (scheduled_start is not None or manual_start):
-        raise v.BallotError("Start scheduling is only available when option submissions are closed.")
+        raise v.BallotError("A poll that collects options can't have a start time or a manual "
+                            "start. Start it with `/election start`.")
     if manual_start and scheduled_start is not None:
-        raise v.BallotError("Choose either a scheduled start time or manual start.")
+        raise v.BallotError("Choose a start time or a manual start, not both.")
 
     if open_submissions:
         names = v.parse_candidates(candidates) if candidates else []
@@ -84,7 +95,8 @@ async def create_election(
         }
     else:
         if not candidates:
-            raise v.BallotError("Provide candidates or enable open submissions.")
+            raise v.BallotError("List the options, or turn on `open_submissions` to let "
+                                "members suggest them.")
         names = v.parse_candidates(candidates)
         options = build_rule_options(spec, len(names), k, points, max_grade)
         if manual_start or scheduled_start is not None:
@@ -117,6 +129,9 @@ async def create_election(
             else None
         ),
         starts_at=scheduled_start,
+        max_suggestions=max_suggestions,
+        eligible_role_id=eligible_role_id,
+        reminder_minutes=reminder_minutes,
     )
 
 
@@ -127,7 +142,7 @@ def is_not_started(election: Election) -> bool:
 def start_election(election: Election, *, now: float | None = None) -> None:
     if election.status in ("submitting", "nominating"):
         if election.pending_options:
-            raise v.BallotError("Review or reject all pending options before starting the vote.")
+            raise v.BallotError("Approve or reject every suggestion before opening the vote.")
         duration = election.options.get("duration_minutes")
         options = build_rule_options(
             v.RULES[election.rule_key],
@@ -142,10 +157,10 @@ def start_election(election: Election, *, now: float | None = None) -> None:
             key: value for key, value in election.options.items() if key != "duration_minutes"
         }
     else:
-        raise v.BallotError("This election is not waiting to start.")
+        raise v.BallotError("This poll has already started or ended.")
 
     if len(election.candidates) < 2:
-        raise v.BallotError("At least two candidates are required before voting can start.")
+        raise v.BallotError("The poll needs at least two options before voting can open.")
 
     election.options = options
     election.closes_at = (
@@ -162,12 +177,134 @@ def close_election(election: Election) -> None:
     """
     election.tie_break_seed = secrets.token_hex(16)
     election.status = "closed"
+    election.closed_at = time.time()
+    election.pending_results_page = 0
 
 
-def _drop_proxy(election: Election, giver_id: str) -> str | None:
+def undo_close(election: Election) -> None:
+    """Reopen a poll whose closure couldn't be saved. The next closure draws a new seed."""
+    election.tie_break_seed = None
+    election.status = "open"
+    election.closed_at = None
+    election.pending_results_page = None
+
+
+def edit_election(
+    election: Election,
+    *,
+    title: str | None = None,
+    duration_minutes: int | None = None,
+    start_at: str | None = None,
+    reminder_minutes: int | None = None,
+) -> None:
+    """Change a poll. A duration or reminder of 0 removes it.
+
+    Once voting is open, the title is fixed and the duration counts from now.
+    """
+    if not election.is_open and not is_not_started(election):
+        raise v.BallotError(
+            "This poll was cancelled." if election.status == "cancelled" else "This poll is closed."
+        )
+    if election.is_open and (title is not None or start_at is not None):
+        raise v.BallotError("Once voting is open, only the closing time and reminder can change.")
+    if start_at is not None and election.status in ("submitting", "nominating"):
+        raise v.BallotError(
+            "A poll that collects options can't have a start time or a manual start. Start it "
+            "with `/election start`."
+        )
+    starts_at = _parse_start_at(start_at)
+    reminder = election.reminder_minutes if reminder_minutes is None else reminder_minutes or None
+    now = time.time()
+    if not election.is_open:
+        duration = election.options.get("duration_minutes")
+    else:
+        duration = (election.closes_at - now) / 60 if election.closes_at else None
+    if duration_minutes is not None:
+        duration = duration_minutes or None
+        if duration is None and reminder_minutes is None:
+            reminder = None  # nothing left to remind of
+    if reminder_minutes is not None or duration_minutes is not None:
+        _check_reminder(reminder, duration)
+
+    if title is not None:
+        election.title = title
+    if starts_at is not None:
+        election.starts_at = starts_at
+        election.status = "scheduled"
+    if reminder != election.reminder_minutes:
+        election.reminded_for = None
+    election.reminder_minutes = reminder
+    if duration_minutes is not None:
+        if election.is_open:
+            election.closes_at = now + duration * 60 if duration else None
+        else:
+            election.options["duration_minutes"] = duration
+
+
+def reminder_is_due(election: Election, now: float) -> bool:
+    return bool(
+        election.is_open
+        and election.closes_at
+        and election.reminder_minutes
+        and election.reminded_for != election.closes_at
+        and election.closes_at - election.reminder_minutes * 60 <= now < election.closes_at
+    )
+
+
+def cancel_election(election: Election) -> None:
+    """Abandon a poll that isn't closed. Its ballots are kept until it is deleted."""
+    if election.status == "cancelled":
+        raise v.BallotError("This poll was cancelled.")
+    if not election.is_open and not is_not_started(election):
+        raise v.BallotError("This poll is closed.")
+    election.status = "cancelled"
+    election.closed_at = time.time()
+    for submission in election.pending_options:
+        submission.review_status = "cancelled"
+    election.pending_options = []
+
+
+def suggest_option(
+    election: Election, user_id: str, option: str, description: str = "", *, is_manager: bool = False
+) -> OptionSubmission:
+    """Add a member's suggestion to those waiting for approval."""
+    if election.status not in ("submitting", "nominating"):
+        raise v.BallotError("This poll isn't taking suggestions.")
+    name = v.parse_candidate_name(option)
+    if any(name.lower() == taken.lower() for taken in election.candidates) or any(
+        name.lower() == item.name.lower() for item in election.pending_options
+    ):
+        raise v.BallotError("That option is already in the poll or waiting for approval.")
+    if len(election.pending_options) >= 100:
+        raise v.BallotError("This poll already has 100 suggestions waiting for approval.")
+    if not is_manager:
+        if any(
+            item.review_status == "rejected" and item.name.lower() == name.lower()
+            for item in election.option_submissions
+        ):
+            raise v.BallotError("That option was already rejected.")
+        waiting = sum(item.user_id == user_id for item in election.pending_options)
+        if election.max_suggestions is not None and waiting >= election.max_suggestions:
+            raise v.BallotError(
+                "You already have the maximum number of suggestions waiting for approval in this "
+                "poll."
+            )
+    submission = OptionSubmission(
+        id=election.next_option_submission_id,
+        name=name,
+        description=description.strip(),
+        user_id=user_id,
+    )
+    election.next_option_submission_id += 1
+    election.pending_options.append(submission)
+    election.option_submissions.append(submission)
+    return submission
+
+
+def _drop_proxy(election: Election, giver_id: str, *, by_giver: bool = True) -> str | None:
     """Remove a voter's proxy, with any ballot its holder cast. Return the holder."""
     holder = election.procurations.pop(giver_id, None)
-    if holder is not None:
+    if holder is not None and by_giver:
         revocations = election.proxy_revocations.get(giver_id, 0)
         election.proxy_revocations[giver_id] = revocations + 1
     if holder is not None and holder in election.proxy_ballots:
@@ -216,9 +353,9 @@ def proxy_ballot_is_cast(election: Election, giver_id: str) -> bool:
 
 def check_proxies_can_change(election: Election) -> None:
     if election.status == "cancelled":
-        raise v.BallotError("That election was cancelled.")
+        raise v.BallotError("This poll was cancelled.")
     if not election.is_open and not is_not_started(election):
-        raise v.BallotError("This election is closed.")
+        raise v.BallotError("This poll is closed.")
 
 
 def give_proxy(
@@ -234,13 +371,15 @@ def give_proxy(
     """Give a voter's proxy to someone. Return the previous holder, if there was one."""
     check_proxies_can_change(election)
     if holder_id == giver_id:
-        raise v.BallotError("You cannot give your proxy to yourself.")
+        raise v.BallotError("You can't give your proxy to yourself.")
     if not is_member:
-        raise v.BallotError("That user is not a member of this server.")
+        raise v.BallotError("That person isn't on this server.")
     if is_bot:
-        raise v.BallotError("You cannot give your proxy to a bot.")
+        raise v.BallotError("You can't give your proxy to a bot.")
     if election.procurations.get(giver_id) == holder_id:
         raise v.BallotError("This person already has your proxy.")
+    if giver_id in election.proxy_declines.get(holder_id, []):
+        raise v.BallotError("This person declined your proxy in this poll. Choose someone else.")
     check_can_give_proxy(election, giver_id, max_revocations)
     if list(election.procurations.values()).count(holder_id) >= max_received:
         raise v.BallotError(
@@ -250,7 +389,7 @@ def give_proxy(
     current = holder_id
     while current is not None:
         if current in seen:
-            raise v.BallotError("That proxy assignment would create a cycle.")
+            raise v.BallotError("This person's proxy already leads back to you.")
         seen.add(current)
         current = election.procurations.get(current)
     previous = _drop_proxy(election, giver_id)
@@ -262,5 +401,187 @@ def revoke_proxy(election: Election, giver_id: str) -> str:
     """Take back a voter's proxy. Return the person who held it."""
     check_proxies_can_change(election)
     if giver_id not in election.procurations:
-        raise v.BallotError("You don't have an active proxy.")
+        raise v.BallotError("You haven't given anyone your proxy.")
     return _drop_proxy(election, giver_id)
+
+
+def decline_proxy(election: Election, holder_id: str, giver_id: str) -> None:
+    """Refuse a proxy received, and further ones from this voter in this poll.
+
+    It doesn't count as a revocation: the voter can still choose someone else.
+    """
+    check_proxies_can_change(election)
+    if election.procurations.get(giver_id) != holder_id:
+        raise v.BallotError("You no longer have this person's proxy.")
+    _drop_proxy(election, giver_id, by_giver=False)
+    election.proxy_declines.setdefault(holder_id, []).append(giver_id)
+
+
+def accept_proxy_again(election: Election, holder_id: str, giver_id: str) -> None:
+    """Let a voter whose proxy was declined offer it again."""
+    check_proxies_can_change(election)
+    if giver_id not in election.proxy_declines.get(holder_id, []):
+        raise v.BallotError("You haven't declined this person's proxy in this poll.")
+    election.proxy_declines[holder_id].remove(giver_id)
+
+
+# ---- retention and personal data --------------------------------------------
+FINISHED = ("closed", "cancelled")
+REMOVED_GUILD_DAYS = 30
+ERASED_PREFIX = "erased-"
+
+
+async def set_retention(election_store: Store, guild_id: int, days: int) -> None:
+    settings = election_store.guild_settings.setdefault(str(guild_id), {})
+    if not settings.get("retention_days"):
+        settings["retention_set_at"] = time.time()
+    await election_store.set_guild_setting(guild_id, "retention_days", days)
+
+
+def expired_elections(
+    election_store: Store, now: float, retention: dict[int, int] | None = None
+) -> list[Election]:
+    """Return the polls to delete: those kept long enough, and those of servers left long ago.
+
+    `retention` tells how many days other settings would keep polls, instead of the saved ones.
+    """
+    expired = []
+    for election in election_store.elections.values():
+        guild_id = election.guild_id
+        left_at = election_store.guild_setting(guild_id, "left_at")
+        if retention is None and left_at and now - left_at > REMOVED_GUILD_DAYS * 86400:
+            expired.append(election)
+            continue
+        if retention is None:
+            days = election_store.guild_setting(guild_id, "retention_days", 0)
+        else:
+            days = retention.get(guild_id, 0)
+        if not days or election.status not in FINISHED:
+            continue
+        # Polls closed by older versions have no closing time: count from when this was set.
+        ended_at = election.closed_at or election_store.guild_setting(
+            guild_id, "retention_set_at", now
+        )
+        if now - ended_at > days * 86400 and election.pending_results_page is None:
+            expired.append(election)
+    return expired
+
+
+def note_guild(election_store: Store, guild_id: int, left_at: float | None) -> None:
+    """Record when a server removed the bot, or that it is there."""
+    settings = election_store.guild_settings.get(str(guild_id), {})
+    if left_at is None:
+        settings.pop("left_at", None)
+    elif "left_at" not in settings:
+        election_store.guild_settings.setdefault(str(guild_id), settings)["left_at"] = left_at
+
+
+def note_present_guilds(election_store: Store, present: set[int], now: float) -> None:
+    known = {election.guild_id for election in election_store.elections.values()}
+    for guild_id in known | {int(guild_id) for guild_id in election_store.guild_settings}:
+        note_guild(election_store, guild_id, None if guild_id in present else now)
+
+
+def member_data(election_store: Store, user_id: str) -> dict:
+    """Return everything stored about someone, without revealing who else is involved."""
+    polls = []
+    for election in election_store.elections.values():
+        data = {
+            "ballot": election.ballots.get(user_id),
+            "gave_a_proxy": user_id in election.procurations or None,
+            "ballot_cast_by_proxy": election.proxy_ballots.get(
+                election.procurations.get(user_id), {}
+            ).get(user_id),
+            "proxies_received": list(election.procurations.values()).count(user_id) or None,
+            "proxies_declined": len(election.proxy_declines.get(user_id, [])) or None,
+            "proxy_revocations": election.proxy_revocations.get(user_id),
+            "suggestions": [
+                {
+                    "option": item.name,
+                    "description": item.description,
+                    "status": item.review_status or "pending",
+                }
+                for item in election.option_submissions
+                if item.user_id == user_id
+            ]
+            or None,
+            "suggestions_reviewed": sum(
+                item.reviewed_by == user_id for item in election.option_submissions
+            )
+            or None,
+            "created_this_poll": str(election.creator_id) == user_id or None,
+        }
+        data = {key: value for key, value in data.items() if value is not None}
+        if data:
+            polls.append(
+                {
+                    "server_id": str(election.guild_id),
+                    "poll": election.id,
+                    "title": election.title,
+                    "status": election.status,
+                    **data,
+                }
+            )
+    return {"user_id": user_id, "polls": polls}
+
+
+def erase_member(election_store: Store, user_id: str) -> list[Election]:
+    """Replace someone's ID with a random alias in finished polls. Return the polls changed.
+
+    Their ballots and proxies still count, so that results stay the same.
+    """
+    changed = []
+    for election in election_store.elections.values():
+        if election.status in FINISHED and _erase_from(election, user_id):
+            changed.append(election)
+    return changed
+
+
+def _erase_from(election: Election, user_id: str) -> bool:
+    alias = ERASED_PREFIX + secrets.token_hex(8)
+
+    def renamed(value):
+        return alias if value == user_id else value
+
+    def order_key(key: str) -> str:
+        if key.startswith("["):  # one of several ballots of the same person
+            kind, voter, occurrence = json.loads(key)
+            return json.dumps([kind, renamed(voter), occurrence])
+        return renamed(key)
+
+    replacements = {
+        "ballots": {renamed(voter): ballot for voter, ballot in election.ballots.items()},
+        "ballot_order": election.ballot_order and [order_key(k) for k in election.ballot_order],
+        "procurations": {
+            renamed(giver): renamed(holder) for giver, holder in election.procurations.items()
+        },
+        "proxy_ballots": {
+            renamed(holder): {renamed(giver): ballot for giver, ballot in cast.items()}
+            for holder, cast in election.proxy_ballots.items()
+        },
+        "proxy_revocations": {
+            renamed(giver): count for giver, count in election.proxy_revocations.items()
+        },
+        "proxy_declines": {
+            renamed(holder): [renamed(giver) for giver in givers]
+            for holder, givers in election.proxy_declines.items()
+        },
+        "option_submitters": {
+            name: author for name, author in election.option_submitters.items() if author != user_id
+        },
+        "candidate_users": {
+            name: author for name, author in election.candidate_users.items() if author != user_id
+        },
+        "creator_id": 0 if str(election.creator_id) == user_id else election.creator_id,
+    }
+    changed = False
+    for name, value in replacements.items():
+        if getattr(election, name) != value:
+            setattr(election, name, value)
+            changed = True
+    for item in election.option_submissions:
+        if user_id in (item.user_id, item.reviewed_by):
+            item.user_id = renamed(item.user_id)
+            item.reviewed_by = None if item.reviewed_by == user_id else item.reviewed_by
+            changed = True
+    return changed

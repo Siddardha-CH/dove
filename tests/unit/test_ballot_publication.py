@@ -29,6 +29,7 @@ def _election(store, ballots):
 def _interaction():
     return SimpleNamespace(
         guild_id=1,
+        channel_id=2,
         user=SimpleNamespace(id=3),
         permissions=SimpleNamespace(manage_guild=False),
         response=SimpleNamespace(send_message=AsyncMock()),
@@ -106,7 +107,7 @@ def test_closing_persists_order_and_identified_export_requires_public_setting(
     election.public_ballots = False
     interaction = _interaction()
     asyncio.run(bot.ballots.callback(interaction, election.id, identified=True))
-    assert "only be published when" in interaction.response.send_message.call_args.args[0]
+    assert "doesn't allow publishing names" in interaction.response.send_message.call_args.args[0]
 
 
 def test_publication_includes_the_tie_break_seed(tmp_path, monkeypatch):

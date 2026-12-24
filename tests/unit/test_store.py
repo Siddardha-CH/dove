@@ -1,6 +1,9 @@
 import asyncio
 import json
 import sqlite3
+from unittest.mock import MagicMock
+
+import pytest
 
 from store import Election, Store
 
@@ -140,3 +143,55 @@ def test_store_loads_elections_saved_before_proxy_limits(tmp_path):
     reopened = Store(path).get(election.id)
     assert reopened.proxy_revocations == {}
     assert reopened.procurations == {"100": "300", "200": "300"}
+
+
+def test_polls_closed_before_retries_existed_are_not_published_again(tmp_path):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _create_election(store)
+    election.status = "closed"
+    asyncio.run(store.save())
+    with sqlite3.connect(path) as connection:
+        metadata = json.loads(connection.execute("SELECT metadata FROM elections").fetchone()[0])
+        del metadata["closed_at"], metadata["pending_results_page"]
+        connection.execute("UPDATE elections SET metadata = ?", (json.dumps(metadata),))
+
+    reopened = Store(path)
+    assert reopened.get(election.id).status == "closed"
+    assert reopened.unpublished_elections() == []
+
+
+def test_saving_one_poll_leaves_the_others_alone_but_retries_failed_ones(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    first, second = _create_election(store), _create_election(store)
+    read = []
+    metadata = store._metadata
+    monkeypatch.setattr(
+        store, "_metadata", lambda election: read.append(election.id) or metadata(election)
+    )
+    first.ballots["1"] = "Alpha"
+    first.proxy_ballots["2"] = {"3": "Beta"}
+    asyncio.run(store.save(first))
+    assert read == [first.id]
+    saved = Store(path).get(first.id)
+    assert saved.ballots == {"1": "Alpha"} and saved.proxy_ballots == {"2": {"3": "Beta"}}
+
+    second.title, second.ballots["9"] = "Changed", "Beta"
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_write_snapshot", MagicMock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            asyncio.run(store.save(second))
+    asyncio.run(store.save(first))
+    saved = Store(path).get(second.id)
+    assert (saved.title, saved.ballots) == ("Changed", {"9": "Beta"})
+
+
+def test_saving_a_deleted_poll_does_not_bring_it_back(tmp_path):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _create_election(store)
+    asyncio.run(store.delete(election))
+    election.title = "Back"
+    asyncio.run(store.save(election))
+    assert Store(path).elections == {}

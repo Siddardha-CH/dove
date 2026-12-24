@@ -19,7 +19,7 @@ def test_parse_ranking_accepts_ties_and_implicitly_ranks_omitted_candidates():
     [
         ("", "ranking is empty"),
         ("Alpha > Alpha", "appears twice"),
-        ("Unknown", "Unknown candidate"),
+        ("Unknown", "There is no option"),
     ],
 )
 def test_parse_ranking_rejects_invalid_ballots(text, message):
@@ -28,7 +28,7 @@ def test_parse_ranking_rejects_invalid_ballots(text, message):
 
 
 def test_parse_grades_requires_every_candidate_and_enforces_bounds():
-    with pytest.raises(voting.BallotError, match="grade every candidate"):
+    with pytest.raises(voting.BallotError, match="Grade every option"):
         voting.parse_grades("Alpha: 3", ["Alpha", "Beta"], 5)
     with pytest.raises(voting.BallotError, match="between 0 and 5"):
         voting.parse_grades("Alpha: 6, Beta: 2", ["Alpha", "Beta"], 5)
@@ -349,3 +349,12 @@ def test_comparison_reports_the_same_decisive_tie_breaks_as_the_poll():
         flagged = {label for label, o in compared.items() if o.tie_break_decided}
         expected = INTERNAL_TIE_RULES if ballots is tied else []
         assert flagged == {voting.RULES[key].label for key in expected}
+
+
+def test_superscript_digits_are_refused_like_any_unknown_option():
+    with pytest.raises(voting.BallotError, match="There is no option “²”"):
+        voting.parse_ranking("² > 1", ["Alpha", "Beta"])
+    assert voting.parse_candidate_name("m²") == "m²"
+    with pytest.raises(voting.BallotError, match="There is no option “²”"):
+        voting.parse_grades("²: 3, 1: 4", ["Alpha", "Beta"], 5)
+    assert voting.parse_ranking("٢ > ١", ["Alpha", "Beta"]) == [["Beta"], ["Alpha"]]

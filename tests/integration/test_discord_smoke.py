@@ -56,6 +56,8 @@ class _SmokeInteraction:
         self.guild_id = guild_id
         self.user = SimpleNamespace(id=user_id, display_name=f"Test user {user_id}")
         self.permissions = SimpleNamespace(manage_guild=manage_guild)
+        self.app_permissions = discord.Permissions.all()
+        self.channel = channel
         self.response = _SmokeResponse(client, channel)
         self.followup_messages = []
         # Mock guild with get_member for proxy validation (bot.py uses interaction.guild.get_member)
@@ -137,29 +139,13 @@ async def _run_smoke(token, guild_id, database_path):
         assert "settings" in commands_by_name
         election_commands = {option.name for option in commands_by_name["election"].options}
         assert election_commands == {
-            "create",
-            "suggest",
-            "review_options",
-            "approve_option",
-            "reject_option",
-            "option_recap",
-            "option_info",
-            "describe_option",
-            "candidates",
-            "start",
-            "close",
-            "results",
-            "proxy",
-            "proxies",
-            "revoke_proxy",
-            "list",
-            "rules",
-            "learn",
-            "ballots",
+            command.name for command in ballot_bot.election.commands
         }
         assert {option.name for option in commands_by_name["settings"].options} == {
-            "language",
-            "proxies",
+            command.name for command in ballot_bot.settings.commands
+        }
+        assert {option.name for option in commands_by_name["privacy"].options} == {
+            command.name for command in ballot_bot.privacy.commands
         }
 
         local_election = ballot_bot.bot.tree.get_command("election")
@@ -245,7 +231,7 @@ async def _run_smoke(token, guild_id, database_path):
         messages.append(await channel.fetch_message(election.pending_options[-1].message_id))
         duplicate = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.suggest.callback(duplicate, election_id, "community garden")
-        assert "already on the ballot" in duplicate.response.messages[-1][0]
+        assert "already in the poll" in duplicate.followup_messages[-1][0]
         assert [candidate.name for candidate in election.pending_options] == [
             "Community garden",
             "Discarded idea",
@@ -295,7 +281,7 @@ async def _run_smoke(token, guild_id, database_path):
         candidate_text = "\n".join(
             field.value
             for field in poll_message.embeds[0].fields
-            if field.name.startswith("Candidates")
+            if field.name.startswith("Options")
         )
         assert "Community garden" in candidate_text
         assert "Discarded idea" not in candidate_text
@@ -308,7 +294,7 @@ async def _run_smoke(token, guild_id, database_path):
         )
         hidden_results = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.results.callback(hidden_results, election_id)
-        assert "stay hidden" in hidden_results.response.messages[-1][0]
+        assert "when the poll closes" in hidden_results.response.messages[-1][0]
 
         voter = _SmokeInteraction(client, channel, guild_id, 50004)
         await ballot_bot.VoteButton(election_id).callback(voter)
@@ -332,7 +318,7 @@ async def _run_smoke(token, guild_id, database_path):
         assert "haven't voted yet" in delegated.response.messages[-1][0]
         denied_proxies = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.proxies.callback(denied_proxies, election_id)
-        assert "Only the creator" in denied_proxies.response.messages[-1][0]
+        assert "Only the poll creator" in denied_proxies.response.messages[-1][0]
         proxies = _SmokeInteraction(client, channel, guild_id, 50001)
         await ballot_bot.proxies.callback(proxies, election_id)
         assert "<@50005>" in proxies.response.messages[-1][0]
@@ -350,11 +336,11 @@ async def _run_smoke(token, guild_id, database_path):
         compared = _SmokeInteraction(client, channel, guild_id, 50003)
         await ballot_bot.results.callback(compared, election_id, compare=True)
         assert len(compared.followup_messages) == 2
-        assert "only available for ranked" in compared.followup_messages[-1][1]["embed"].description
+        assert "Only polls with ranked ballots" in compared.followup_messages[-1][1]["embed"].description
 
         identified_denied = _SmokeInteraction(client, channel, guild_id, 50001)
         await ballot_bot.ballots.callback(identified_denied, election_id, identified=True)
-        assert "only be published when" in identified_denied.response.messages[-1][0]
+        assert "doesn't allow publishing names" in identified_denied.response.messages[-1][0]
         anonymous_ballots = _SmokeInteraction(client, channel, guild_id, 50001)
         await ballot_bot.ballots.callback(anonymous_ballots, election_id)
         published = client._smoke_messages[-1]
@@ -362,10 +348,10 @@ async def _run_smoke(token, guild_id, database_path):
         assert "<@50004>" not in published.content
 
         ballot_modes = [
-            ("veto", "veto", "veto"),
-            ("approval", "approval", "Select every"),
+            ("veto", "veto", "Vote against"),
+            ("approval", "approval", "Pick every"),
             ("range", "grades", "Grade each"),
-            ("borda", "ranking", "Preference order"),
+            ("borda", "ranking", "Best to worst"),
         ]
         for index, (rule_key, ballot_kind, prompt) in enumerate(ballot_modes):
             mode_election_id = ballot_bot.store.next_id
@@ -430,7 +416,7 @@ async def _run_smoke(token, guild_id, database_path):
                 async for message in channel.history(limit=100)
                 if message.id != mode_poll.id
                 and message.embeds
-                and message.embeds[0].title == f"{mode_election.title} — Results"
+                and message.embeds[0].title == f"{discord.utils.escape_markdown(mode_election.title)}: Results"
             ]
             assert len(result_messages) == 1
             assert len(result_messages[0].embeds) == 1
@@ -500,15 +486,15 @@ async def _run_smoke(token, guild_id, database_path):
             async for message in channel.history(limit=100)
             if message.id != two_round_poll.id
             and message.embeds
-            and message.embeds[0].title == f"{two_round_election.title} — Results"
+            and message.embeds[0].title == f"{discord.utils.escape_markdown(two_round_election.title)}: Results"
         ]
         assert len(two_round_results) == 1
         assert len(two_round_results[0].embeds) == 1
         round_fields = {field.name: field.value for field in two_round_results[0].embeds[0].fields}
-        assert round_fields["Round 1 — first-choice plurality"] == (
+        assert round_fields["Round 1: first choices"] == (
             "`1.` **Alpha** — 4 votes\n`2.` **Beta** — 3 votes\n`3.` **Gamma** — 2 votes"
         )
-        assert round_fields["Round 2 — runoff between the top two"] == (
+        assert round_fields["Round 2: runoff between the top two"] == (
             "`1.` **Beta** — 5 votes\n`2.` **Alpha** — 4 votes"
         )
         result_interaction = _SmokeInteraction(client, channel, guild_id, 55002)
@@ -559,7 +545,7 @@ async def _run_smoke(token, guild_id, database_path):
             async for message in channel.history(limit=100)
             if message.id != dummy_poll.id
             and message.embeds
-            and message.embeds[0].title == f"{dummy_election.title} — Results"
+            and message.embeds[0].title == f"{discord.utils.escape_markdown(dummy_election.title)}: Results"
         ]
         assert len(dummy_result_messages) == 1
         ballot_count = next(

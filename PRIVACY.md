@@ -2,7 +2,7 @@
 
 ## Français
 
-**Version :** 1.3 — **Date d'entrée en vigueur :** 24 décembre 2026
+**Version :** 1.4 — **Date d'entrée en vigueur :** 24 décembre 2026
 
 **Responsable(s) du traitement :** [identité et adresse du ou des responsables du traitement, y compris l'administrateur du serveur si applicable]
 
@@ -16,7 +16,7 @@ Pour faire fonctionner les élections, DOVE enregistre les données dans une bas
 
 - les identifiants Discord du serveur, du salon, de l'élection, de son créateur, des votants et des auteurs ou réviseurs de propositions ;
 - le titre de l'élection, les options, les descriptions facultatives, la règle et ses paramètres, les dates, l'état et l'identifiant du message de sondage ;
-- les bulletins (choix, classement, approbations ou notes), les procurations, le nombre de fois où chaque votant a révoqué la sienne et les bulletins déposés par un mandataire pour chaque votant, ainsi que les paramètres de langue et de procuration du serveur.
+- les bulletins (choix, classement, approbations ou notes), les procurations, le nombre de fois où chaque votant a révoqué la sienne, les procurations refusées et les bulletins déposés par un mandataire pour chaque votant, ainsi que les paramètres de langue et de procuration du serveur.
 
 Les bulletins sont associés aux identifiants des votants afin d'empêcher les votes multiples et de permettre à chacun de consulter son bulletin. SQLite utilise le mode WAL : les fichiers `-wal` et `-shm` associés peuvent contenir des données et doivent être protégés avec la base. Pour une sauvegarde cohérente, utiliser une méthode compatible avec SQLite ou arrêter le bot, et conserver ensemble la base et ses fichiers WAL/SHM. Le bot ne chiffre pas ces fichiers ; l'exploitant doit protéger l'accès au serveur, à la base et aux sauvegardes. Le bot n'a besoin d'aucun intent privilégié et le code ne met en place ni publicité, ni profilage, ni suivi analytique. Discord et l'hébergeur peuvent toutefois traiter des données selon leurs propres politiques.
 
@@ -42,13 +42,13 @@ Les données sont accessibles à l'exploitant et aux personnes autorisées à ad
 
 ### Conservation et sécurité — état actuel à vérifier
 
-Le bot ne supprime pas automatiquement les élections closes ou annulées : les données restent dans la base SQLite jusqu'à leur suppression par l'exploitant. Les fichiers WAL/SHM et les copies de sauvegarde peuvent également contenir des données et subsister selon la configuration de l'hébergeur. **Avant le déploiement, le responsable doit fixer une durée de conservation justifiée, l'appliquer aux données actives et aux sauvegardes, et documenter la procédure d'effacement.**
+Par défaut, les sondages clos ou annulés restent dans la base SQLite. `/settings retention` les supprime automatiquement, avec leurs bulletins, un nombre de jours donné après leur fin ; `/election delete` supprime un sondage terminé. Lorsque le bot est retiré d'un serveur, tous les sondages de ce serveur sont supprimés après 30 jours, sauf s'il y est réinvité entre-temps. Les fichiers WAL/SHM et les copies de sauvegarde peuvent également contenir des données et subsister selon la configuration de l'hébergeur. **Avant le déploiement, le responsable doit fixer une durée de conservation justifiée, l'appliquer aux données actives et aux sauvegardes, et documenter la procédure d'effacement.**
 
 ### Droits des personnes
 
 Selon les conditions prévues par le RGPD, vous pouvez demander l'accès, la rectification, l'effacement, la limitation du traitement, vous opposer au traitement et, lorsque le droit s'applique, demander la portabilité. Vous pouvez également retirer un consentement lorsqu'un traitement est effectivement fondé sur celui-ci. Envoyez votre demande à **[adresse e-mail de contact]**, en précisant le serveur et l'élection concernés ; seules les informations nécessaires à la vérification de la demande vous seront demandées.
 
-Le bot n'offre pas actuellement de commande d'export ou d'effacement individuel. Le responsable doit traiter les demandes manuellement dans le fichier de données et vérifier les sauvegardes. Une demande d'effacement peut affecter le dépouillement ou les obligations de conservation ; toute limitation ou tout refus doit être justifié et expliqué. Vous pouvez introduire une réclamation auprès de la [CNIL](https://www.cnil.fr/fr/plaintes) si vous résidez en France, ou de l'autorité de contrôle compétente.
+`/privacy export` vous envoie en privé vos données dans tous les sondages. `/privacy erase` remplace votre identifiant par un alias aléatoire dans les sondages terminés : vos bulletins restent comptés, sans lien avec vous, pour que les résultats ne changent pas. Cette commande ne modifie ni les sondages en cours, ni les messages déjà publiés sur Discord, ni les sauvegardes, que le responsable doit traiter. Une demande d'effacement peut affecter le dépouillement ou les obligations de conservation ; toute limitation ou tout refus doit être justifié et expliqué. Vous pouvez introduire une réclamation auprès de la [CNIL](https://www.cnil.fr/fr/plaintes) si vous résidez en France, ou de l'autorité de contrôle compétente.
 
 ### Enfants, changements et contact
 
@@ -60,7 +60,7 @@ Toute modification de cette politique doit être publiée et datée. Contact : *
 
 ## English
 
-**Version:** 1.3 — **Effective date:** 24 December 2026
+**Version:** 1.4 — **Effective date:** 24 December 2026
 
 **Controller(s):** [identity and address of the controller(s), including the server administrator if applicable]
 
@@ -74,7 +74,7 @@ To operate elections, DOVE stores data in a SQLite database at the path configur
 
 - Discord server, channel, election, creator, voter, and option submitter or reviewer identifiers;
 - election title, choices, optional descriptions, rule and parameters, timestamps, status, and poll-message identifier;
-- ballots (choices, rankings, approvals, or grades), proxy assignments, how many times each voter revoked theirs, ballots cast by a proxy holder for each voter, and the server's language and proxy settings.
+- ballots (choices, rankings, approvals, or grades), proxy assignments, how many times each voter revoked theirs, which proxies were declined, ballots cast by a proxy holder for each voter, and the server's language and proxy settings.
 
 Ballots are associated with voter identifiers to prevent duplicate voting and let users view their own ballot. SQLite uses write-ahead logging (WAL); the related `-wal` and `-shm` files may contain data and must be protected along with the database. For a consistent backup, use a SQLite-aware method or stop the bot, and keep the database and its WAL/SHM files together. The bot does not encrypt these files; the operator must protect access to the server, database, and backups. The bot does not require privileged Discord intents and the code does not implement advertising, profiling, or analytics tracking. Discord and the hosting provider may process data under their own policies.
 
@@ -100,13 +100,13 @@ Data is accessible to the operator and people authorized to administer the host,
 
 ### Retention and security — current behavior to review
 
-The bot does not automatically delete closed or cancelled elections: data remains in the SQLite database until the operator deletes it. WAL/SHM files and backups may also contain data and retain it according to the host configuration. **Before deployment, the controller must set a justified retention period, apply it to active data and backups, and document an erasure process.**
+By default, closed or cancelled polls remain in the SQLite database. `/settings retention` deletes them automatically, with their ballots, a given number of days after they end; `/election delete` deletes one finished poll. When the bot is removed from a server, all of that server's polls are deleted after 30 days, unless it is invited back first. WAL/SHM files and backups may also contain data and retain it according to the host configuration. **Before deployment, the controller must set a justified retention period, apply it to active data and backups, and document an erasure process.**
 
 ### Individual rights
 
 Subject to GDPR conditions, you may request access, rectification, erasure, restriction, object to processing, and, where applicable, data portability. You may withdraw consent where processing is actually based on consent. Contact **[contact email]**, identifying the server and election; only information needed to verify the request will be requested.
 
-The bot currently has no individual export or erasure command. The controller must handle requests manually in the data file and check backups. Erasure may affect a tally or legal retention requirements; any restriction or refusal must be justified and explained. You may complain to your local supervisory authority; people in France may contact the [CNIL](https://www.cnil.fr/fr/plaintes).
+`/privacy export` privately sends you your data from every poll. `/privacy erase` replaces your ID with a random alias in finished polls: your ballots still count, without any link to you, so that results do not change. It does not change polls in progress, messages already posted on Discord, or backups, which the controller must handle. Erasure may affect a tally or legal retention requirements; any restriction or refusal must be justified and explained. You may complain to your local supervisory authority; people in France may contact the [CNIL](https://www.cnil.fr/fr/plaintes).
 
 ### Children, changes, and contact
 

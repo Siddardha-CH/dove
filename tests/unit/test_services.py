@@ -1,11 +1,12 @@
 import asyncio
+import json
 
 import pytest
 
 import i18n
 import services
 import voting
-from store import Election, Store
+from store import Election, OptionSubmission, Store
 
 
 def create(store, **kwargs):
@@ -84,9 +85,9 @@ def test_create_election_keeps_open_submission_options_pending(tmp_path):
 @pytest.mark.parametrize(
     ("points", "message"),
     [
-        (None, "needs the `points` option"),
+        (None, "needs `points`"),
         ("5,three,1", "whole numbers"),
-        ("1,3", "non-negative and non-increasing"),
+        ("1,3", "can't be negative"),
     ],
 )
 def test_create_open_positional_election_rejects_invalid_points(tmp_path, points, message):
@@ -122,7 +123,7 @@ def test_create_open_positional_election_defers_candidate_count_check(tmp_path):
         points="5,3,1",
     )
 
-    with pytest.raises(voting.BallotError, match="More point values than candidates"):
+    with pytest.raises(voting.BallotError, match="more point values than options"):
         services.start_election(election)
 
     assert election.status == "submitting"
@@ -186,10 +187,10 @@ def test_create_election_can_schedule_start_and_start_manually(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"start_at": "2030-01-02T03:04:05"}, "must include a timezone"),
-        ({"start_at": "not-a-date"}, "ISO 8601"),
+        ({"start_at": "2030-01-02T03:04:05"}, "Add a timezone"),
+        ({"start_at": "not-a-date"}, "Write the start time"),
         ({"start_at": "2000-01-02T03:04:05+00:00"}, "must be in the future"),
-        ({"manual_start": True, "start_at": "2030-01-02T03:04:05+00:00"}, "Choose either"),
+        ({"manual_start": True, "start_at": "2030-01-02T03:04:05+00:00"}, "not both"),
     ],
 )
 def test_create_election_rejects_invalid_start_options(tmp_path, kwargs, message):
@@ -211,11 +212,11 @@ def test_create_election_rejects_invalid_start_options(tmp_path, kwargs, message
 @pytest.mark.parametrize(
     ("rule_key", "candidates", "kwargs", "message"),
     [
-        ("plurality", None, {}, "Provide candidates"),
+        ("plurality", None, {}, "List the options"),
         ("plurality", "Only one", {}, "between 2 and 25"),
-        ("plurality", "Alpha, alpha", {}, "Duplicate candidate"),
-        ("kapproval", "Alpha, Beta", {"k": 2}, "k must be smaller"),
-        ("positional", "Alpha, Beta", {}, "needs the `points` option"),
+        ("plurality", "Alpha, alpha", {}, "is listed twice"),
+        ("kapproval", "Alpha, Beta", {"k": 2}, "must be smaller"),
+        ("positional", "Alpha, Beta", {}, "needs `points`"),
     ],
 )
 def test_create_election_rejects_invalid_input_without_persisting(
@@ -275,10 +276,10 @@ def _poll(**kwargs):
 @pytest.mark.parametrize(
     ("holder", "kwargs", "message"),
     [
-        ("100", {}, "You cannot give your proxy to yourself."),
-        ("200", {"is_member": False}, "That user is not a member of this server."),
-        ("200", {"is_bot": True}, "You cannot give your proxy to a bot."),
-        ("300", {}, "That proxy assignment would create a cycle."),
+        ("100", {}, "You can't give your proxy to yourself."),
+        ("200", {"is_member": False}, "That person isn't on this server."),
+        ("200", {"is_bot": True}, "You can't give your proxy to a bot."),
+        ("300", {}, "This person's proxy already leads back to you."),
     ],
 )
 def test_give_proxy_rejects_invalid_holders(holder, kwargs, message):
@@ -309,16 +310,16 @@ def test_revoke_proxy_returns_the_holder_and_drops_their_ballot():
     assert services.revoke_proxy(poll, "100") == "200"
     assert poll.procurations == {}
     assert poll.proxy_ballots == {}
-    with pytest.raises(voting.BallotError, match="You don't have an active proxy."):
+    with pytest.raises(voting.BallotError, match="You haven't given anyone your proxy."):
         services.revoke_proxy(poll, "100")
 
 
 def test_proxies_cannot_change_once_the_poll_is_closed():
     poll = _poll(status="closed", procurations={"100": "200"})
 
-    with pytest.raises(voting.BallotError, match="This election is closed.") as error:
+    with pytest.raises(voting.BallotError, match="This poll is closed.") as error:
         services.give_proxy(poll, "100", "300")
-    with pytest.raises(voting.BallotError, match="This election is closed."):
+    with pytest.raises(voting.BallotError, match="This poll is closed."):
         services.revoke_proxy(poll, "100")
 
     assert poll.procurations == {"100": "200"}
@@ -356,7 +357,7 @@ def test_proxies_given_before_voting_carry_over_when_it_starts(tmp_path, status)
 def test_proxies_cannot_change_in_a_cancelled_poll():
     poll = _poll(status="cancelled")
 
-    with pytest.raises(voting.BallotError, match="That election was cancelled.") as error:
+    with pytest.raises(voting.BallotError, match="This poll was cancelled.") as error:
         services.give_proxy(poll, "100", "200")
 
     assert i18n.ballot_error(error.value, "fr") == "Ce sondage a été annulé."
@@ -423,3 +424,178 @@ def test_proxies_above_the_limit_stay_and_can_be_revoked():
         services.give_proxy(poll, "102", "200")
     assert services.revoke_proxy(poll, "101") == "200"
     assert poll.procurations == {"100": "200"}
+
+
+def test_suggestions_are_limited_per_member_but_not_for_managers():
+    election = _poll(status="submitting", max_suggestions=2)
+    for name in ("One", "Two"):
+        services.suggest_option(election, "201", name)
+    with pytest.raises(voting.BallotError, match="maximum number of suggestions"):
+        services.suggest_option(election, "201", "Three")
+    services.suggest_option(election, "202", "Three")
+    services.suggest_option(election, "201", "Four", is_manager=True)
+
+    rejected = election.pending_options.pop(0)
+    rejected.review_status = "rejected"
+    with pytest.raises(voting.BallotError, match="already rejected"):
+        services.suggest_option(election, "203", "one")
+    assert services.suggest_option(election, "203", "one", is_manager=True).name == "one"
+    election.pending_options.pop(0)
+    services.suggest_option(election, "201", "Five")
+
+
+def test_editing_a_poll_before_and_after_voting_opens(monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(services.time, "time", lambda: now)
+    draft = _poll(status="draft", options={"duration_minutes": 60})
+    services.edit_election(draft, title="New", duration_minutes=90, reminder_minutes=30)
+    services.edit_election(draft, start_at="2099-01-01T00:00+00:00")
+    assert (draft.title, draft.status, draft.reminder_minutes) == ("New", "scheduled", 30)
+    services.start_election(draft, now=now)
+    assert draft.closes_at == now + 90 * 60
+
+    services.edit_election(draft, duration_minutes=45)
+    assert draft.closes_at == now + 45 * 60
+    for change in ({"title": "Late"}, {"start_at": "2099-01-01T00:00+00:00"}):
+        with pytest.raises(voting.BallotError, match="Once voting is open"):
+            services.edit_election(draft, **change)
+    with pytest.raises(voting.BallotError, match="reminder must come"):
+        services.edit_election(draft, duration_minutes=20)
+    assert draft.closes_at == now + 45 * 60
+    services.edit_election(draft, duration_minutes=0)
+    assert (draft.closes_at, draft.reminder_minutes) == (None, None)
+
+    draft.status = "closed"
+    with pytest.raises(voting.BallotError, match="closed"):
+        services.edit_election(draft, duration_minutes=5)
+    with pytest.raises(voting.BallotError, match="collects options"):
+        services.edit_election(_poll(status="submitting"), start_at="2099-01-01T00:00+00:00")
+
+
+def test_reminder_is_due_once_per_closing_time():
+    poll = _poll(closes_at=6000.0, reminder_minutes=10)
+    assert not services.reminder_is_due(poll, 5399)
+    assert services.reminder_is_due(poll, 5400)
+    assert not services.reminder_is_due(poll, 6000)
+    poll.reminded_for = 6000.0
+    assert not services.reminder_is_due(poll, 5500)
+    poll.closes_at = 9000.0
+    assert services.reminder_is_due(poll, 8500)
+
+
+DAY = 86400
+
+
+def test_polls_expire_only_once_finished_and_past_the_retention_period(tmp_path, monkeypatch):
+    now = 1_000_000_000.0
+    monkeypatch.setattr(services.time, "time", lambda: now)
+    store = Store(str(tmp_path / "db"))
+    store.elections = {
+        poll.id: poll
+        for poll in (
+            _poll(id=1, status="closed", closed_at=now - 11 * DAY),
+            _poll(id=2, status="closed", closed_at=now - 9 * DAY),
+            _poll(id=3, status="cancelled", closed_at=now - 11 * DAY),
+            _poll(id=4, status="open", created_at=now - 99 * DAY),
+            _poll(id=5, status="closed", closed_at=now - 11 * DAY, pending_results_page=0),
+            _poll(id=6, status="closed", created_at=now - 99 * DAY),  # closed by an old version
+            _poll(id=7, status="closed", closed_at=now - 99 * DAY, guild_id=2),
+        )
+    }
+
+    def expired(at=now):
+        return [poll.id for poll in services.expired_elections(store, at)]
+
+    assert expired() == []
+    asyncio.run(services.set_retention(store, 1, 10))
+    assert expired() == [1, 3]
+    assert expired(now + 10.5 * DAY) == [1, 2, 3, 6]
+    asyncio.run(services.set_retention(store, 1, 0))
+    assert expired(now + 999 * DAY) == []
+
+
+def test_polls_of_a_server_that_removed_the_bot_expire_after_a_grace_period(tmp_path):
+    store = Store(str(tmp_path / "db"))
+    store.elections = {1: _poll(id=1, guild_id=1), 2: _poll(id=2, guild_id=2)}
+    services.note_present_guilds(store, {1}, 1000.0)
+    services.note_guild(store, 2, 5000.0)  # keeps the first date
+
+    assert services.expired_elections(store, 1000 + 30 * DAY) == []
+    late = 1001 + 30 * DAY
+    assert [poll.id for poll in services.expired_elections(store, late)] == [2]
+    services.note_present_guilds(store, {1, 2}, late)
+    assert services.expired_elections(store, late) == []
+
+
+def _poll_involving(user_id, **kwargs):
+    return _poll(
+        creator_id=int(user_id),
+        ballots={user_id: ["Alpha", "Beta"], "8": ["Beta"]},
+        ballot_order=["8", f'["effective-ballot", "{user_id}", 1]',
+                      f'["effective-ballot", "{user_id}", 0]', "9"],
+        dummy=True,
+        procurations={"9": user_id},
+        proxy_ballots={user_id: {"9": ["Alpha"]}},
+        proxy_revocations={user_id: 1},
+        proxy_declines={user_id: ["8"], "8": [user_id]},
+        option_submitters={"Alpha": user_id, "Beta": "8"},
+        option_submissions=[
+            OptionSubmission(1, "Alpha", "", user_id, "8", "approved"),
+            OptionSubmission(2, "Beta", "", "8", user_id, "approved"),
+        ],
+        **kwargs,
+    )
+
+
+def test_erasing_a_member_keeps_the_result_but_not_their_identity(tmp_path):
+    path = str(tmp_path / "db")
+    store = Store(path)
+    finished = _poll_involving("7777", id=1, status="closed")
+    running = _poll_involving("7777", id=2, status="open")
+    store.elections = {1: finished, 2: running}
+    asyncio.run(store.save())
+
+    changed = services.erase_member(store, "7777")
+    asyncio.run(store.save(*changed))
+
+    assert [poll.id for poll in changed] == [1]
+    assert services.erase_member(store, "7777") == []
+    saved = Store(path).get(1)
+    assert "7777" not in repr(saved)
+    assert "7777" in repr(Store(path).get(2))
+    (alias,) = saved.proxy_ballots
+    assert saved.ballots == {alias: ["Alpha", "Beta"], "8": ["Beta"]}
+    assert saved.procurations == {"9": alias}
+    assert saved.ballot_order == [
+        "8", f'["effective-ballot", "{alias}", 1]', f'["effective-ballot", "{alias}", 0]', "9",
+    ]
+
+
+def test_member_data_holds_their_data_and_nobody_elses(tmp_path):
+    store = Store(str(tmp_path / "db"))
+    store.elections = {1: _poll_involving("7777", id=1), 2: _poll(id=2, ballots={"8": "Beta"})}
+
+    data = services.member_data(store, "7777")
+
+    (poll,) = data["polls"]
+    assert poll["ballot"] == ["Alpha", "Beta"]
+    assert poll["suggestions"] == [
+        {"option": "Alpha", "description": "", "status": "approved"}
+    ]
+    assert (poll["proxies_received"], poll["created_this_poll"]) == (1, True)
+    assert '"8"' not in json.dumps(data) and '"9"' not in json.dumps(data)
+    assert services.member_data(store, "12")["polls"] == []
+
+
+def test_changing_a_sent_reminder_schedules_a_new_one():
+    poll = _poll(closes_at=services.time.time() + 1800, reminder_minutes=25)
+    poll.reminded_for = poll.closes_at
+    services.edit_election(poll, reminder_minutes=10)
+    assert services.reminder_is_due(poll, poll.closes_at - 300)
+
+
+def test_cancelling_a_poll_settles_its_pending_suggestions():
+    waiting = OptionSubmission(1, "Alpha", "", "7")
+    poll = _poll(status="submitting", option_submissions=[waiting], pending_options=[waiting])
+    services.cancel_election(poll)
+    assert (waiting.review_status, poll.pending_options) == ("cancelled", [])
