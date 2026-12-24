@@ -378,3 +378,31 @@ def test_poll_stays_open_when_closing_cannot_be_saved(tmp_path, monkeypatch):
     asyncio.run(bot.BallotBot.auto_close.coro(client))
     assert Store(path).get(election.id).status == "closed"
     channel.send.assert_awaited_once()
+
+
+@pytest.mark.parametrize("count, length", [(12, 26), (25, 60)])
+def test_comparison_fits_discord_limits_when_many_options_tie(
+    tmp_path, monkeypatch, count, length
+):
+    store = Store(str(tmp_path / "elections.db"))
+    monkeypatch.setattr(bot, "store", store)
+    names = [name.strip().ljust(length, "x") for name in _candidates(length)[:count]]
+    election = _tied_irv_election(store)
+    election.candidates = names
+    # A cycle: every option loses to another, so the Condorcet rule ties them all.
+    election.ballots = {
+        str(shift): [[name] for name in names[shift:] + names[:shift]] for shift in range(count)
+    }
+    election.status = "closed"
+    interaction = _close_interaction(MagicMock())
+
+    asyncio.run(bot.results.callback(interaction, election.id, compare=True))
+
+    embeds = [call.kwargs["embed"] for call in interaction.followup.send.await_args_list]
+    _assert_embeds_within_limits(embeds)
+    comparison = [embed for embed in embeds if "Comparison" in embed.title]
+    fields = [field for embed in comparison for field in embed.fields]
+    tie = "\n".join(field.value for field in fields if f"{count}-way tie" in field.name)
+    assert all(name in tie for name in names)
+    text = "\n".join(field.value for field in fields)
+    assert all(voting.RULES[key].label in text for key in voting.COMPARABLE_ON_RANKINGS)

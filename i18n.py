@@ -136,6 +136,7 @@ _FR = {
     "error": "erreur",
     " *(tied)*": " *(ex æquo)*",
     " (tie)": " (égalité)",
+    "{count}-way tie": "Égalité entre {count} options",
     "Rule options": "Paramètres de la règle",
     "Only someone with **Manage Server** can change this setting.": "Seule une personne disposant de la permission **Gérer le serveur** peut modifier ce paramètre.",
     "Rank: {title}": "Classement : {title}",

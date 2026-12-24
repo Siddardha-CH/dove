@@ -512,6 +512,7 @@ def _result_pages(embed: discord.Embed, guild_id: int | None) -> list[discord.Em
 
 def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
     by_winner: dict[str, list[str]] = {}
+    winners_of: dict[str, list[str]] = {}
     derived_labels = {
         "Plurality (top choice only)": "Pluralité (premier choix uniquement)",
         "Veto (last choice only)": "Veto (dernier choix uniquement)",
@@ -526,6 +527,7 @@ def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
             by_winner.setdefault(f"⚠️ {_t(e.guild_id, 'error')}", []).append(label)
             continue
         key = " / ".join(o.winners) + (_t(e.guild_id, " (tie)") if len(o.winners) > 1 else "")
+        winners_of[key] = o.winners
         by_winner.setdefault(key, []).append(label + (" ⚖️" if o.tie_break_decided else ""))
     em = discord.Embed(
         title=_t(e.guild_id, "Comparison of voting methods: {title}", title=e.title), color=COLOR
@@ -544,11 +546,13 @@ def compare_embed(e: Election, results: dict[str, v.Outcome]) -> discord.Embed:
             e.guild_id, "⚖️ = a tie inside the method decided its result."
         )
     for winner, rules in sorted(by_winner.items(), key=lambda kv: -len(kv[1])):
-        em.add_field(
-            name=f"{winner}  ({len(rules)})",
-            value="\n".join(f"• {r}" for r in rules)[:1024],
-            inline=False,
-        )
+        name = f"{winner}  ({len(rules)})"
+        lines = [f"• {r}" for r in rules]
+        if len(name) > 256:  # Discord's limit: list the tied options in the value instead
+            winners = winners_of[winner]
+            name = f"{_t(e.guild_id, '{count}-way tie', count=len(winners))}  ({len(rules)})"
+            lines = _join_chunks(winners, 1024, " / ") + lines
+        em.add_field(name=name, value="\n".join(lines), inline=False)
     return em
 
 
@@ -2373,7 +2377,8 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
                 seed=e.tie_break_seed,
             )
             comparison = compare_embed(e, res)
-        await interaction.followup.send(embed=comparison)
+        for comparison_page in _result_pages(comparison, e.guild_id):
+            await interaction.followup.send(embed=comparison_page)
 
 
 @election.command(
