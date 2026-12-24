@@ -20,9 +20,11 @@ A native French speaker should read `i18n.py` and the French texts in `voting.py
 - Each poll stores the `rules_version` it was created with, and `voting.py` keeps every version. To change a method again, raise `CURRENT_RULES` and list the method in `_CHANGED_RULES`. Never change how an existing version counts.
 - `tests/unit/test_voting_examples.py` has examples worked out by hand for all 23 methods, and `tests/unit/test_rule_versions.py` covers the cases where the versions differ.
 
-## 4. Dependency updates (#120 to #124)
+## 4. Dependency updates (#120 to #124) (done)
 
-Five GitHub Actions updates, all major versions. Combine them in one pull request, because each merge deploys. Read the release notes first: pull requests skip the publish and deploy jobs, so passing checks there don't prove that those jobs still work.
+The five GitHub Actions updates are combined in one pull request. Every action now runs on Node 24, which needs Actions runner 2.327.1 or later; the self-hosted deploy runner had 2.338.2 on 24 December 2026.
+
+Pull requests skip the publish and deploy jobs, so watch the first run on `main` after the merge. If publish fails, nothing is deployed. If deploy fails, check that the bot is still running.
 
 ## 5. Gaps left by `fix/closing-results`
 
