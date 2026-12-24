@@ -16,12 +16,12 @@ def _parse_start_at(value: str | None) -> float | None:
     try:
         start_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError as exc:
-        raise v.BallotError("Start time must be an ISO 8601 date-time with a timezone.") from exc
+        raise v.BallotError("Write the start time like `2026-12-25T18:00+00:00`.") from exc
     if start_at.tzinfo is None or start_at.utcoffset() is None:
-        raise v.BallotError("Start time must include a timezone, such as +00:00.")
+        raise v.BallotError("Add a timezone to the start time, such as `+00:00`.")
     timestamp = start_at.timestamp()
     if timestamp <= time.time():
-        raise v.BallotError("Start time must be in the future.")
+        raise v.BallotError("The start time must be in the future.")
     return timestamp
 
 
@@ -36,11 +36,11 @@ def build_rule_options(
     if "k" in spec.needs:
         kk = k or 1
         if kk >= count:
-            raise v.BallotError(f"k must be smaller than the number of candidates ({count}).")
+            raise v.BallotError(f"`k` must be smaller than the number of options ({count}).")
         options["k"] = kk
     if "points" in spec.needs:
         if not points:
-            raise v.BallotError("This rule needs the `points` option, e.g. `5,3,1`.")
+            raise v.BallotError("This method needs `points`, like `5,3,1`.")
         options["points"] = v.parse_points(points, count)
     if "max_grade" in spec.needs:
         options["max_grade"] = max_grade
@@ -69,9 +69,10 @@ async def create_election(
     spec = v.RULES[rule_key]
     scheduled_start = _parse_start_at(start_at)
     if open_submissions and (scheduled_start is not None or manual_start):
-        raise v.BallotError("Start scheduling is only available when option submissions are closed.")
+        raise v.BallotError("A poll that collects options can't have a start time or a manual "
+                            "start. Start it with `/election start`.")
     if manual_start and scheduled_start is not None:
-        raise v.BallotError("Choose either a scheduled start time or manual start.")
+        raise v.BallotError("Choose a start time or a manual start, not both.")
 
     if open_submissions:
         names = v.parse_candidates(candidates) if candidates else []
@@ -84,7 +85,8 @@ async def create_election(
         }
     else:
         if not candidates:
-            raise v.BallotError("Provide candidates or enable open submissions.")
+            raise v.BallotError("List the options, or turn on `open_submissions` to let "
+                                "members suggest them.")
         names = v.parse_candidates(candidates)
         options = build_rule_options(spec, len(names), k, points, max_grade)
         if manual_start or scheduled_start is not None:
@@ -127,7 +129,7 @@ def is_not_started(election: Election) -> bool:
 def start_election(election: Election, *, now: float | None = None) -> None:
     if election.status in ("submitting", "nominating"):
         if election.pending_options:
-            raise v.BallotError("Review or reject all pending options before starting the vote.")
+            raise v.BallotError("Approve or reject every suggestion before opening the vote.")
         duration = election.options.get("duration_minutes")
         options = build_rule_options(
             v.RULES[election.rule_key],
@@ -142,10 +144,10 @@ def start_election(election: Election, *, now: float | None = None) -> None:
             key: value for key, value in election.options.items() if key != "duration_minutes"
         }
     else:
-        raise v.BallotError("This election is not waiting to start.")
+        raise v.BallotError("This poll has already started or ended.")
 
     if len(election.candidates) < 2:
-        raise v.BallotError("At least two candidates are required before voting can start.")
+        raise v.BallotError("The poll needs at least two options before voting can open.")
 
     election.options = options
     election.closes_at = (
@@ -226,9 +228,9 @@ def proxy_ballot_is_cast(election: Election, giver_id: str) -> bool:
 
 def check_proxies_can_change(election: Election) -> None:
     if election.status == "cancelled":
-        raise v.BallotError("That election was cancelled.")
+        raise v.BallotError("This poll was cancelled.")
     if not election.is_open and not is_not_started(election):
-        raise v.BallotError("This election is closed.")
+        raise v.BallotError("This poll is closed.")
 
 
 def give_proxy(
@@ -244,11 +246,11 @@ def give_proxy(
     """Give a voter's proxy to someone. Return the previous holder, if there was one."""
     check_proxies_can_change(election)
     if holder_id == giver_id:
-        raise v.BallotError("You cannot give your proxy to yourself.")
+        raise v.BallotError("You can't give your proxy to yourself.")
     if not is_member:
-        raise v.BallotError("That user is not a member of this server.")
+        raise v.BallotError("That person isn't on this server.")
     if is_bot:
-        raise v.BallotError("You cannot give your proxy to a bot.")
+        raise v.BallotError("You can't give your proxy to a bot.")
     if election.procurations.get(giver_id) == holder_id:
         raise v.BallotError("This person already has your proxy.")
     check_can_give_proxy(election, giver_id, max_revocations)
@@ -260,7 +262,7 @@ def give_proxy(
     current = holder_id
     while current is not None:
         if current in seen:
-            raise v.BallotError("That proxy assignment would create a cycle.")
+            raise v.BallotError("This person's proxy already leads back to you.")
         seen.add(current)
         current = election.procurations.get(current)
     previous = _drop_proxy(election, giver_id)
@@ -272,5 +274,5 @@ def revoke_proxy(election: Election, giver_id: str) -> str:
     """Take back a voter's proxy. Return the person who held it."""
     check_proxies_can_change(election)
     if giver_id not in election.procurations:
-        raise v.BallotError("You don't have an active proxy.")
+        raise v.BallotError("You haven't given anyone your proxy.")
     return _drop_proxy(election, giver_id)

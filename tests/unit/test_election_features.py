@@ -163,7 +163,7 @@ def test_ballot_publication_and_counts_use_effective_proxy_ballots(tmp_path, mon
     anonymous = _interaction(99)
     asyncio.run(bot.ballots.callback(anonymous, election.id))
     anonymous_text = anonymous.response.send_message.await_args.args[0]
-    assert anonymous_text.count("**Ballot number") == 4
+    assert anonymous_text.count("**Ballot ") == 4
     assert "Vote: **Alpha**" in anonymous_text and "Vote: **Beta**" in anonymous_text
     assert "<@200>" not in anonymous_text and "<@300>" not in anonymous_text
 
@@ -171,8 +171,8 @@ def test_ballot_publication_and_counts_use_effective_proxy_ballots(tmp_path, mon
     asyncio.run(bot.ballots.callback(identified, election.id, identified=True))
     identified_text = identified.response.send_message.await_args.args[0]
     assert "<@200>" in identified_text and "<@300>" in identified_text
-    assert "Beta" in identified_text.split("<@200> — ", 1)[1].splitlines()[0]
-    assert "Alpha" in identified_text.split("<@300> — ", 1)[1].splitlines()[0]
+    assert "Beta" in identified_text.split("<@200>: ", 1)[1].splitlines()[0]
+    assert "Alpha" in identified_text.split("<@300>: ", 1)[1].splitlines()[0]
 
 
 def test_raw_but_ineffective_ballots_are_not_published_or_counted(tmp_path, monkeypatch):
@@ -188,7 +188,7 @@ def test_raw_but_ineffective_ballots_are_not_published_or_counted(tmp_path, monk
 
     interaction = _interaction(99)
     asyncio.run(bot.ballots.callback(interaction, election.id))
-    assert "No ballots were cast." in interaction.response.send_message.await_args.args[0]
+    assert "Nobody voted." in interaction.response.send_message.await_args.args[0]
 
     list_interaction = _interaction(99)
     asyncio.run(bot.list_.callback(list_interaction))
@@ -218,7 +218,7 @@ def test_proxy_rejects_changes_after_election_is_closed(tmp_path, monkeypatch, r
         asyncio.run(bot.proxy.callback(interaction, election.id, _member(300)))
 
     interaction.response.send_message.assert_awaited_once_with(
-        "This election is closed.", ephemeral=True
+        "This poll is closed.", ephemeral=True
     )
     assert election.ballots == {"100": "Alpha", "200": "Alpha"}
     assert election.procurations == {"200": "100"}
@@ -456,10 +456,10 @@ def test_two_round_results_embed_shows_both_tallies(tmp_path, monkeypatch):
     embed = bot.results_embed(election, bot.tally(election))
     round_fields = {field.name: field.value for field in embed.fields}
 
-    assert round_fields["Round 1 — first-choice plurality"].endswith(
+    assert round_fields["Round 1: first choices"].endswith(
         "`2.` **Beta** *(tied)* — 2 votes\n`2.` **Gamma** *(tied)* — 2 votes"
     )
-    assert round_fields["Round 2 — runoff between the top two"].startswith(
+    assert round_fields["Round 2: runoff between the top two"].startswith(
         "`1.` **Beta** — 4 votes"
     )
 
@@ -588,7 +588,7 @@ def test_proxy_command_rejects_self_and_cycles(tmp_path, monkeypatch):
 
     regular_voter = _interaction(300)
     asyncio.run(bot.proxies.callback(regular_voter, election.id))
-    assert "Only the creator" in regular_voter.response.send_message.await_args.args[0]
+    assert "Only the poll creator" in regular_voter.response.send_message.await_args.args[0]
 
 
 def test_proxy_rejects_people_who_are_not_members(tmp_path, monkeypatch):
@@ -605,14 +605,14 @@ def test_proxy_rejects_people_who_are_not_members(tmp_path, monkeypatch):
 
     assert election.procurations == {}
     interaction.response.send_message.assert_awaited_once_with(
-        "That user is not a member of this server.", ephemeral=True
+        "That person isn't on this server.", ephemeral=True
     )
 
 
 @pytest.mark.parametrize(
     ("language", "expected"),
     [
-        ("en", "You cannot give your proxy to a bot."),
+        ("en", "You can't give your proxy to a bot."),
         ("fr", "Vous ne pouvez pas donner votre procuration à un bot."),
     ],
 )
@@ -646,7 +646,7 @@ def test_proxy_holder_is_told_by_direct_message(tmp_path, monkeypatch):
         "https://discord.com/channels/1/10/77"
     )
     reply = given.followup.send.await_args
-    assert reply.args == ("Your proxy has been given to user <@200>.",)
+    assert reply.args == ("<@200> now has your proxy.",)
     assert reply.kwargs["ephemeral"] is True
     given.client.get_channel.assert_not_called()
 
@@ -705,7 +705,7 @@ def test_revoking_without_a_proxy_notifies_nobody(tmp_path, monkeypatch):
 
     assert interaction.direct_messages == {}
     interaction.response.send_message.assert_awaited_once_with(
-        "You don't have an active proxy.", ephemeral=True
+        "You haven't given anyone your proxy.", ephemeral=True
     )
 
 
@@ -752,7 +752,7 @@ def test_proxy_voter_can_review_delegated_ballot_and_must_revoke_before_voting(
 
     interaction = _interaction(200)
     asyncio.run(bot.VoteButton(election.id).callback(interaction))
-    assert "Revoke your proxy" in interaction.response.send_message.await_args.args[0]
+    assert "Take back your proxy" in interaction.response.send_message.await_args.args[0]
 
 
 def test_voter_cannot_submit_an_open_menu_after_giving_their_proxy(tmp_path, monkeypatch):
@@ -772,7 +772,7 @@ def test_voter_cannot_submit_an_open_menu_after_giving_their_proxy(tmp_path, mon
 
     assert election.ballots == {}
     interaction.response.send_message.assert_awaited_once_with(
-        "Revoke your proxy before casting your own ballot.", ephemeral=True
+        "Take back your proxy before voting yourself.", ephemeral=True
     )
     interaction.response.edit_message.assert_not_awaited()
 
@@ -854,7 +854,7 @@ def test_option_recap_retains_review_history_after_proposal_messages_are_cleared
     for message in messages.values():
         reviewed_embed = message.edit.await_args.kwargs["embed"]
         assert any(
-            field.name == "Review status" and "<@99>" in field.value
+            field.name == "Decision" and "<@99>" in field.value
             for field in reviewed_embed.fields
         )
     poller_interaction = _interaction(99, channel)
@@ -928,18 +928,18 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
             for kwargs in (call.kwargs for call in channel.send.await_args_list)
         }
         proposals = {proposal.name: proposal for proposal in election.pending_options}
-        assert set(sent) == {"Option Submission #1", "Option Submission #2"}
-        assert "First proposal" in sent["Option Submission #1"]["embed"].description
-        assert "First description" in sent["Option Submission #1"]["embed"].description
-        assert "Second proposal" in sent["Option Submission #2"]["embed"].description
-        assert "Second description" in sent["Option Submission #2"]["embed"].description
+        assert set(sent) == {"Suggestion #1", "Suggestion #2"}
+        assert "First proposal" in sent["Suggestion #1"]["embed"].description
+        assert "First description" in sent["Suggestion #1"]["embed"].description
+        assert "Second proposal" in sent["Suggestion #2"]["embed"].description
+        assert "Second description" in sent["Suggestion #2"]["embed"].description
 
         views = {
             kwargs["embed"].title: kwargs["view"]
             for kwargs in (call.kwargs for call in channel.send.await_args_list)
         }
-        first_view = views["Option Submission #1"]
-        second_view = views["Option Submission #2"]
+        first_view = views["Suggestion #1"]
+        second_view = views["Suggestion #2"]
         assert [button.custom_id for button in first_view.children] == [
             f"option:accept:{election.id}:{proposals['First proposal'].id}",
             f"option:reject:{election.id}:{proposals['First proposal'].id}",
@@ -951,7 +951,7 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
 
         stale = _interaction(99, channel, manage_guild=True)
         await bot.AcceptOptionButton(election.id, 999).callback(stale)
-        assert "No pending option submission" in stale.followup.send.await_args.args[0]
+        assert "No suggestion with that number" in stale.followup.send.await_args.args[0]
         assert len(election.pending_options) == 2
 
         first_accept = _interaction(99, channel, manage_guild=True)
@@ -1018,14 +1018,14 @@ def test_option_approval_enforces_limit_and_preserves_metadata(
     proposal, interaction = asyncio.run(run())
     response = interaction.followup.send.await_args.args[0]
     if candidate_count == 25:
-        assert "maximum of 25" in response
+        assert "25 options, the maximum" in response
         assert len(election.candidates) == 25
         assert election.option_submitters == {}
         assert election.option_descriptions == {}
         assert election.pending_options == [proposal]
         assert proposal.review_status is None
     else:
-        assert "approved" in response.lower()
+        assert response == "**New option** added to the poll."
         assert len(election.candidates) == 25
         assert election.candidates[-1] == "New option"
         assert election.option_submitters == {"New option": "201"}
@@ -1072,11 +1072,11 @@ def test_option_approval_rejects_invalid_requests(tmp_path, monkeypatch, approva
     response = interaction.followup.send.await_args.args[0]
     assert response
     if failure == "unauthorized":
-        assert "Only the creator" in response
+        assert "Only the poll creator" in response
     elif failure == "wrong_status":
-        assert "before voting starts" in response
+        assert "before voting opens" in response
     else:
-        assert "No pending option submission" in response
+        assert "No suggestion with that number" in response
 
 
 def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
@@ -1108,7 +1108,7 @@ def test_concurrent_option_approvals_cannot_exceed_limit(tmp_path, monkeypatch):
     assert sum(item.review_status == "approved" for item in election.option_submissions) == 1
     assert (
         sum(
-            "maximum of 25" in interaction.followup.send.await_args.args[0]
+            "25 options, the maximum" in interaction.followup.send.await_args.args[0]
             for interaction in interactions
         )
         == 1
@@ -1210,18 +1210,18 @@ def test_option_review_buttons_reject_unauthorized_stale_and_wrong_guild_ids(tmp
     unauthorized = _interaction(201)
     asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(unauthorized))
     assert election.pending_options == [proposal]
-    assert "Only the creator" in unauthorized.followup.send.await_args.args[0]
+    assert "Only the poll creator" in unauthorized.followup.send.await_args.args[0]
 
     stale = _interaction(99)
     asyncio.run(bot.RejectOptionButton(election.id, 999).callback(stale))
     assert election.pending_options == [proposal]
-    assert "No pending option submission" in stale.followup.send.await_args.args[0]
+    assert "No suggestion with that number" in stale.followup.send.await_args.args[0]
 
     wrong_guild = _interaction(99)
     wrong_guild.guild_id = 2
     asyncio.run(bot.AcceptOptionButton(election.id, 1).callback(wrong_guild))
     assert election.pending_options == [proposal]
-    assert "Election not found." in wrong_guild.response.send_message.await_args.args[0]
+    assert "Poll not found." in wrong_guild.response.send_message.await_args.args[0]
 
 
 def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
@@ -1247,7 +1247,7 @@ def test_reject_proposal_button_interpolates_option_name(tmp_path, monkeypatch):
     asyncio.run(reject_button.callback(interaction))
 
     response = interaction.followup.send.await_args.args[0]
-    assert response == "Rejected the option submission **Rejected idea**."
+    assert response == "**Rejected idea** rejected."
     assert "{option}" not in response
 
 
@@ -1275,18 +1275,42 @@ def test_start_preserves_proposal_messages_when_rule_validation_fails(tmp_path, 
     assert persisted.status == "submitting"
     assert persisted.proposal_message_ids == [701]
     assert (
-        "More point values than candidates" in interaction.response.send_message.await_args.args[0]
+        "more point values than options" in interaction.response.send_message.await_args.args[0]
     )
 
 
-def test_poll_footer_explains_split_elimination_votes_in_both_languages(tmp_path, monkeypatch):
+def test_learn_explains_split_elimination_votes_in_both_languages(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "elections.db"))
     monkeypatch.setattr(bot, "store", store)
-    election = _election(store, rule_key="coombs", ballot_kind="ranking")
 
-    assert "splits its elimination vote" in bot.poll_embed(election).footer.text
+    def ties(rule_key):
+        interaction = _interaction(100)
+        asyncio.run(bot.learn.callback(interaction, SimpleNamespace(value=rule_key)))
+        embed = interaction.response.send_message.await_args.kwargs["embed"]
+        return next((field.value for field in embed.fields if field.name in ("Ties", "Égalités")), "")
+
+    assert "splits its vote against between them" in ties("coombs")
+    assert ties("borda") == ""
     asyncio.run(store.set_guild_setting(1, "language", "fr"))
-    assert "son vote d'élimination est réparti" in bot.poll_embed(election).footer.text
+    assert "répartit son vote contre entre elles" in ties("coombs")
+
+
+@pytest.mark.parametrize("rule_key, breaks_ties", [("irv", True), ("borda", False)])
+@pytest.mark.parametrize("public_ballots", [True, False])
+def test_poll_footer_keeps_only_what_voters_need(
+    tmp_path, monkeypatch, rule_key, breaks_ties, public_ballots
+):
+    store = Store(str(tmp_path / "elections.db"))
+    monkeypatch.setattr(bot, "store", store)
+    election = _election(
+        store, rule_key=rule_key, ballot_kind="ranking", public_ballots=public_ballots
+    )
+
+    footer = bot.poll_embed(election).footer.text
+
+    assert ("with names" in footer) == public_ballots
+    assert ("without names" in footer) != public_ballots
+    assert ("random draw" in footer) == breaks_ties
 
 
 @pytest.mark.parametrize(
@@ -1296,7 +1320,7 @@ def test_poll_footer_explains_split_elimination_votes_in_both_languages(tmp_path
         ("nominating", ["Give my proxy"]),
         ("draft", ["Give my proxy"]),
         ("scheduled", ["Give my proxy"]),
-        ("open", ["Vote", "My ballot", "Give my proxy", "Close & tally"]),
+        ("open", ["Vote", "My ballot", "Give my proxy", "Close and count"]),
         ("closed", None),
         ("cancelled", None),
     ],
@@ -1368,7 +1392,7 @@ def test_proxy_button_gives_then_revokes_a_proxy(tmp_path, monkeypatch, status):
         else:
             assert "You will get a message when voting opens." in told
         done = chosen.edit_original_response.await_args.kwargs
-        assert done["content"] == "Your proxy has been given to user <@200>."
+        assert done["content"] == "<@200> now has your proxy."
         assert done["view"] is None
 
         pressed = _interaction(100)
@@ -1401,16 +1425,16 @@ def test_proxy_button_applies_the_shared_checks(tmp_path, monkeypatch):
 
     assert election.procurations == {}
     interaction.response.send_message.assert_awaited_once_with(
-        "You cannot give your proxy to a bot.", ephemeral=True
+        "You can't give your proxy to a bot.", ephemeral=True
     )
 
 
 @pytest.mark.parametrize(
     ("status", "proxy_message", "vote_message"),
     [
-        ("closed", "This election is closed.", "This election is closed."),
-        ("cancelled", "That election was cancelled.", "That election was cancelled."),
-        ("draft", None, "Voting has not started yet."),
+        ("closed", "This poll is closed.", "This poll is closed."),
+        ("cancelled", "This poll was cancelled.", "This poll was cancelled."),
+        ("draft", None, "Voting isn't open yet."),
     ],
 )
 def test_buttons_say_why_the_poll_is_not_open(
@@ -1671,7 +1695,7 @@ def test_changes_before_voting_starts_update_the_poll_message(
 
     channel.fetch_message.assert_awaited_once_with(123)
     content = str(message.edit.await_args.kwargs["embed"].to_dict())
-    expected = {"describe": "option_info", "language": "Règle", "approve": "New option"}
+    expected = {"describe": "option_info", "language": "Méthode de vote", "approve": "New option"}
     assert expected[change] in content
 
 

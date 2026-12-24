@@ -95,11 +95,11 @@ async def main():
     )
     draft = B.store.get(B.store.next_id - 1)
     assert draft.status == "draft"
-    assert "has not started" in B.poll_embed(draft).description
+    assert "isn't open yet" in B.poll_embed(draft).description
     start_interaction = fake_interaction(99)
     await B.start.callback(start_interaction, draft.id)
     assert draft.status == "open"
-    assert "started" in start_interaction.followup.send.call_args.args[0]
+    assert "Voting is open" in start_interaction.followup.send.call_args.args[0]
 
     # A maximum-size valid candidate list must fit Discord's per-field limit.
     long_candidates = [f"Option {i:02} " + "x" * (60 - len(f"Option {i:02} ")) for i in range(25)]
@@ -117,7 +117,7 @@ async def main():
     candidate_fields = [
         field
         for field in long_embed.fields
-        if field.name in ("Candidates", "Candidates (continued)")
+        if field.name in ("Options", "Options (continued)")
     ]
     assert len(candidate_fields) > 1
     assert all(len(field.value) <= 1024 for field in candidate_fields)
@@ -155,7 +155,7 @@ async def main():
     assert len(e.ballots) == 2, e.ballots
     ranking_results = B.results_embed(e, B.tally(e))
     first_choice_chart = next(
-        field for field in ranking_results.fields if field.name.startswith("First-choice support")
+        field for field in ranking_results.fields if field.name.startswith("First choices")
     )
     assert "Nashville" in first_choice_chart.value and "1.5 / 2 (75%)" in first_choice_chart.value
     assert "Memphis" in first_choice_chart.value and "0.5 / 2 (25%)" in first_choice_chart.value
@@ -182,7 +182,7 @@ async def main():
     assert [button.item.label for button in not_started_view.children] == ["Give my proxy"]
     assert options_election.options["pending_k"] == 2
     assert options_election.options["duration_minutes"] == 10
-    assert "Option submissions are open" in B.poll_embed(options_election).description
+    assert "Suggest options with" in B.poll_embed(options_election).description
     assert not options_election.candidates
 
     proposal_descriptions = [
@@ -196,7 +196,7 @@ async def main():
     ]:
         i = fake_interaction(uid)
         await B.suggest.callback(i, options_election.id, name, desc or None)
-        assert "submitted for poller review" in last_text(i)
+        assert "sent for approval" in last_text(i)
     assert not options_election.candidates
     assert all(
         name not in B.poll_embed(options_election).fields[0].value
@@ -205,7 +205,7 @@ async def main():
 
     duplicate = fake_interaction(203)
     await B.suggest.callback(duplicate, options_election.id, "community garden", None)
-    assert "already on the ballot or awaiting review" in last_text(duplicate)
+    assert "already in the poll or waiting for approval" in last_text(duplicate)
 
     i = fake_interaction(1)
     await B.review_options.callback(i, options_election.id)
@@ -234,10 +234,10 @@ async def main():
 
     i = fake_interaction(99)
     await B.close.callback(i, options_election.id)
-    assert "Voting has not started" in last_text(i)
+    assert "Voting isn't open yet" in last_text(i)
     i = fake_interaction(1)
     await B.results.callback(i, options_election.id)
-    assert "Option submissions are still open" in last_text(i)
+    assert "still collecting options" in last_text(i)
 
     denied = fake_interaction(201)
     await B.approve_option.callback(denied, options_election.id, 1)
@@ -254,7 +254,7 @@ async def main():
     i = fake_interaction(99)
     await B.start.callback(i, options_election.id)
     assert options_election.status == "submitting"
-    assert "Review or reject all pending options" in last_text(i)
+    assert "Approve or reject every suggestion" in last_text(i)
     i.response.defer.assert_not_awaited()
     i.followup.send.assert_not_awaited()
     i = fake_interaction(203)
@@ -263,13 +263,13 @@ async def main():
     await B.approve_option.callback(i, options_election.id, 2)
     i = fake_interaction(99)
     await B.start.callback(i, options_election.id)
-    assert "Review or reject all pending options" in last_text(i)
+    assert "Approve or reject every suggestion" in last_text(i)
     i = fake_interaction(99)
     await B.reject_option.callback(i, options_election.id, 3)
     i = fake_interaction(99)
     original_proposal_message_ids = options_election.proposal_message_ids.copy()
     await B.start.callback(i, options_election.id)
-    assert "k must be smaller" in last_text(i)
+    assert "must be smaller" in last_text(i)
     i.response.defer.assert_not_awaited()
     i.client.get_channel.assert_not_called()
     assert options_election.proposal_message_ids == original_proposal_message_ids
@@ -302,7 +302,7 @@ async def main():
     )
     i = fake_interaction(99)
     await B.describe_option.callback(i, options_election.id, 3, "This fund supports local artists.")
-    assert "Saved public details" in last_text(i)
+    assert "Description of" in last_text(i)
     assert (
         options_election.option_descriptions["Local arts fund"]
         == "This fund supports local artists."
@@ -322,10 +322,10 @@ async def main():
     assert "Manage Server" in last_text(i)
     i = fake_interaction(99)
     await B.start.callback(i, options_election.id)
-    assert "Review or reject all pending options" in last_text(i)
+    assert "Approve or reject every suggestion" in last_text(i)
     i = fake_interaction(99)
     await B.reject_option.callback(i, options_election.id, 5)
-    assert "Rejected" in last_text(i)
+    assert "rejected" in last_text(i)
 
     i = fake_interaction(99)
     msg = MagicMock()
@@ -362,19 +362,19 @@ async def main():
     assert order[1 + 2 * len(proposal_message_ids_before_success) :] == ["fetch"]
     i.response.defer.assert_awaited_once_with(ephemeral=True)
     i.response.send_message.assert_not_awaited()
-    assert "started" in i.followup.send.call_args.args[0]
+    assert "Voting is open" in i.followup.send.call_args.args[0]
     assert i.followup.send.call_args.kwargs["ephemeral"] is True
     assert msg.edit.call_args.kwargs["view"] is not None
     assert "/election option_info" in msg.edit.call_args.kwargs["embed"].description
     i = fake_interaction(206)
     await B.suggest.callback(i, options_election.id, "Late option", None)
-    assert "not accepting option submissions" in last_text(i)
+    assert "isn't taking suggestions" in last_text(i)
     reloaded_options = Store(B.store.path).get(options_election.id)
     assert reloaded_options.option_submitters == options_election.option_submitters
     assert reloaded_options.option_descriptions == options_election.option_descriptions
     i = fake_interaction(99)
     await B.describe_option.callback(i, options_election.id, 1, "Changed after voting started")
-    assert "Saved public details" in last_text(i)
+    assert "Description of" in last_text(i)
     assert (
         options_election.option_descriptions["Community garden"] == "Changed after voting started"
     )
@@ -383,7 +383,7 @@ async def main():
     options_election.ballots["207"] = "Community garden"
     i = fake_interaction(99)
     await B.describe_option.callback(i, options_election.id, 1, "Too late")
-    assert "cannot be changed after votes have been cast" in last_text(i)
+    assert "once someone has voted" in last_text(i)
     options_election.ballots.clear()
 
     long_option_names = [
@@ -502,7 +502,7 @@ async def main():
                 m.field._value = g
                 i2 = fake_interaction(uid)
                 await m.on_submit(i2)
-                assert "Recorded" in last_text(i2), last_text(i2)
+                assert "Ballot saved" in last_text(i2), last_text(i2)
         else:
             for uid, r in [(1, "1>2>3"), (2, "2>3>1"), (3, "2>1>3")]:
                 i = fake_interaction(uid)
@@ -511,7 +511,7 @@ async def main():
                 m.field._value = r
                 i2 = fake_interaction(uid)
                 await m.on_submit(i2)
-                assert "Recorded" in last_text(i2), last_text(i2)
+                assert "Ballot saved" in last_text(i2), last_text(i2)
         # strict-only rules reject ties
         if kind == "ranking":
             i = fake_interaction(9)
@@ -520,7 +520,7 @@ async def main():
             m.field._value = "1 = 2 > 3"
             i2 = fake_interaction(9)
             await m.on_submit(i2)
-            assert "strict" in last_text(i2)
+            assert "doesn't allow ties" in last_text(i2)
         out = B.tally(x)
         print(f"{rule:18s}", out.winners, out.scores, out.error or "")
         result_embed = B.results_embed(x, out)
@@ -528,20 +528,19 @@ async def main():
             field
             for field in result_embed.fields
             if "ballots)" in field.name
-            or "overlap)" in field.name
             or "better)" in field.name
-            or "maximum" in field.name
+            or "Average grade" in field.name
         ]
         assert len(chart_fields) == 1, [field.name for field in result_embed.fields]
         assert all(candidate in chart_fields[0].value for candidate in x.candidates)
         assert "█" in chart_fields[0].value
         assert all(len(field.value) <= 1024 for field in result_embed.fields)
         if kind == "approval":
-            assert "options may overlap" in chart_fields[0].name
+            assert "Approvals" in chart_fields[0].name
         elif kind == "veto":
             assert "fewer is better" in chart_fields[0].name
         elif kind == "ranking":
-            assert "First-choice support" in chart_fields[0].name
+            assert "First choices" in chart_fields[0].name
 
     # ---------- persistence across a "restart"
     reloaded = Store(B.store.path)
@@ -574,12 +573,12 @@ async def main():
     assert [
         field.name for field in french_long_embed.fields if field.name == "Options (suite)"
     ]
-    assert "départages internes" in french_long_embed.footer.text
+    assert "publiés sans les noms" in french_long_embed.footer.text
     french_poll = B.poll_embed(e)
-    assert "Classez les options par ordre de préférence" in french_poll.description
+    assert "Classez les options de la meilleure à la moins bonne" in french_poll.description
     assert "Wikipédia" in french_poll.fields[1].value
     french_results = B.results_embed(e, B.tally(e))
-    assert any("Soutien de premier choix" in field.name for field in french_results.fields)
+    assert any("Premiers choix" in field.name for field in french_results.fields)
     assert B.VoteButton(e.id).item.label == "Voter"
     veto_election = await B.store.create(
         guild_id=1,
@@ -591,7 +590,7 @@ async def main():
         candidates=ch[:2],
         options={},
     )
-    assert B.PickOneView(veto_election).select.placeholder == "Choisissez une option à écarter…"
+    assert B.PickOneView(veto_election).select.placeholder == "Votez contre une option…"
     assert all(
         spec.wikipedia_url.startswith("https://en.wikipedia.org/wiki/") for spec in v.RULES.values()
     )
@@ -620,8 +619,8 @@ async def main():
     try:
         v.parse_ranking("1 ~ 2 > 3", ch[:3], strict_only=True)
     except v.BallotError as err:
-        assert "no `=` or `~`" in str(err)
-        assert "ni `=` ni `~`" in B.i18n.ballot_error(err, "fr")
+        assert "doesn't allow ties" in str(err)
+        assert "n'accepte pas les ex æquo" in B.i18n.ballot_error(err, "fr")
     else:
         raise AssertionError("Strict rankings must reject both supported tie markers.")
 
@@ -693,7 +692,7 @@ async def main():
     i = fake_interaction(99)
     await B.ballots.callback(i, public.id, identified=True)
     identified_publication = last_text(i)
-    assert "Bulletins publics" in identified_publication
+    assert "Bulletins du sondage" in identified_publication
     assert "<@10001>" in identified_publication and "<@10002>" in identified_publication
     mentions = i.response.send_message.call_args.kwargs["allowed_mentions"]
     assert (
@@ -721,11 +720,11 @@ async def main():
     private.ballots = {"10003": ch[0]}
     i = fake_interaction(99)
     await B.ballots.callback(i, private.id, identified=True)
-    assert "autorisée à la création" in last_text(i)
+    assert "n'autorise pas la publication des noms" in last_text(i)
     i = fake_interaction(99)
     await B.ballots.callback(i, private.id)
     anonymous_publication = last_text(i)
-    assert "Bulletins publics" in anonymous_publication
+    assert "Bulletins du sondage" in anonymous_publication
     assert ch[0] in anonymous_publication and "<@10003>" not in anonymous_publication
 
     reloaded = Store(B.store.path)

@@ -181,9 +181,9 @@ def test_polls_closed_without_a_seed_keep_alphabetical_tie_breaks(tmp_path, monk
 
     assert election.tie_break_seed is None
     assert bot.tally(election).winners == ["A"]
-    assert "option-name order" in bot.poll_embed(election).footer.text
+    assert "alphabetical order" in bot.poll_embed(election).footer.text
     asyncio.run(store.set_guild_setting(1, "language", "fr"))
-    assert "ordre lexicographique" in bot.poll_embed(election).footer.text
+    assert "ordre alphabétique" in bot.poll_embed(election).footer.text
     election.tie_break_seed = "4821"
     assert "tirage au sort" in bot.poll_embed(election).footer.text
 
@@ -206,6 +206,8 @@ def test_comparison_command_uses_the_saved_seed(tmp_path, monkeypatch):
     result, comparison = [call.kwargs["embed"] for call in interaction.followup.send.await_args_list]
     assert "**B**" in result.description
     irv_label = voting.RULES["irv"].label
+    names = "\n".join(field.value for field in comparison.fields)
+    assert "Plurality (top choice only)" in names and "Veto (last choice only)" in names
     field = next(field for field in comparison.fields if irv_label in field.value)
     assert field.name.startswith("B ")
 
@@ -246,9 +248,9 @@ def test_comparison_marks_methods_decided_by_a_tie_break(tmp_path, monkeypatch):
     lines = "\n".join(field.value for field in compare().fields).splitlines()
     assert f"• {voting.RULES['irv'].label} ⚖️" in lines
     assert f"• {voting.RULES['borda'].label}" in lines
-    assert "⚖️ = a tie inside the method decided its result" in compare().description
+    assert "⚖️ = decided by a tie-break" in compare().description
     asyncio.run(store.set_guild_setting(1, "language", "fr"))
-    assert "⚖️ = une égalité interne" in compare().description
+    assert "⚖️ = décidé par un départage" in compare().description
 
     election.ballots["3"] = [["A"], ["B"]]
     assert "⚖️" not in str(compare().to_dict())

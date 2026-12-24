@@ -592,13 +592,13 @@ async def _run_comprehensive(token, guild_id, database_path):
         poll_msg = await channel.fetch_message(fr_poll.id)
         # Check French labels
         assert any(f.name == "Options" for f in poll_msg.embeds[0].fields)
-        assert "Sélectionnez une option à soutenir" in poll_msg.embeds[0].description
+        assert "Votez pour une option" in poll_msg.embeds[0].description
 
         # Vote in French
         voter = _SmokeInteraction(client, channel, guild_id, 69101)
         await ballot_bot.VoteButton(fr_id).callback(voter)
         view = voter.response.messages[-1][1]["view"]
-        assert "Choisissez une option à soutenir" in view.select.placeholder
+        assert "Votez pour une option" in view.select.placeholder
 
         # Switch back to English
         await ballot_bot.set_language.callback(
@@ -658,7 +658,7 @@ async def _run_comprehensive(token, guild_id, database_path):
         await ballot_bot.suggest.callback(
             proposer, optsub_id, "New option", "Detailed description here"
         )
-        assert "submitted for poller review" in proposer.followup_messages[-1][0]
+        assert "sent for approval" in proposer.followup_messages[-1][0]
 
         submission = optsub_election.pending_options[-1]
         await ballot_bot.approve_option.callback(
@@ -715,7 +715,7 @@ async def _run_comprehensive(token, guild_id, database_path):
         # Test close button - only creator can close
         non_creator = _SmokeInteraction(client, channel, guild_id, 71102)
         await ballot_bot.CloseButton(btn_id).callback(non_creator)
-        assert "Only the creator" in non_creator.response.messages[-1][0]
+        assert "Only the poll creator" in non_creator.response.messages[-1][0]
 
         creator = _SmokeInteraction(client, channel, guild_id, 71001)
         await ballot_bot.CloseButton(btn_id).callback(creator)

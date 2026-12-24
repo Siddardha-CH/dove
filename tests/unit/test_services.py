@@ -84,9 +84,9 @@ def test_create_election_keeps_open_submission_options_pending(tmp_path):
 @pytest.mark.parametrize(
     ("points", "message"),
     [
-        (None, "needs the `points` option"),
+        (None, "needs `points`"),
         ("5,three,1", "whole numbers"),
-        ("1,3", "non-negative and non-increasing"),
+        ("1,3", "can't be negative"),
     ],
 )
 def test_create_open_positional_election_rejects_invalid_points(tmp_path, points, message):
@@ -122,7 +122,7 @@ def test_create_open_positional_election_defers_candidate_count_check(tmp_path):
         points="5,3,1",
     )
 
-    with pytest.raises(voting.BallotError, match="More point values than candidates"):
+    with pytest.raises(voting.BallotError, match="more point values than options"):
         services.start_election(election)
 
     assert election.status == "submitting"
@@ -186,10 +186,10 @@ def test_create_election_can_schedule_start_and_start_manually(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"start_at": "2030-01-02T03:04:05"}, "must include a timezone"),
-        ({"start_at": "not-a-date"}, "ISO 8601"),
+        ({"start_at": "2030-01-02T03:04:05"}, "Add a timezone"),
+        ({"start_at": "not-a-date"}, "Write the start time"),
         ({"start_at": "2000-01-02T03:04:05+00:00"}, "must be in the future"),
-        ({"manual_start": True, "start_at": "2030-01-02T03:04:05+00:00"}, "Choose either"),
+        ({"manual_start": True, "start_at": "2030-01-02T03:04:05+00:00"}, "not both"),
     ],
 )
 def test_create_election_rejects_invalid_start_options(tmp_path, kwargs, message):
@@ -211,11 +211,11 @@ def test_create_election_rejects_invalid_start_options(tmp_path, kwargs, message
 @pytest.mark.parametrize(
     ("rule_key", "candidates", "kwargs", "message"),
     [
-        ("plurality", None, {}, "Provide candidates"),
+        ("plurality", None, {}, "List the options"),
         ("plurality", "Only one", {}, "between 2 and 25"),
-        ("plurality", "Alpha, alpha", {}, "Duplicate candidate"),
-        ("kapproval", "Alpha, Beta", {"k": 2}, "k must be smaller"),
-        ("positional", "Alpha, Beta", {}, "needs the `points` option"),
+        ("plurality", "Alpha, alpha", {}, "is listed twice"),
+        ("kapproval", "Alpha, Beta", {"k": 2}, "must be smaller"),
+        ("positional", "Alpha, Beta", {}, "needs `points`"),
     ],
 )
 def test_create_election_rejects_invalid_input_without_persisting(
@@ -275,10 +275,10 @@ def _poll(**kwargs):
 @pytest.mark.parametrize(
     ("holder", "kwargs", "message"),
     [
-        ("100", {}, "You cannot give your proxy to yourself."),
-        ("200", {"is_member": False}, "That user is not a member of this server."),
-        ("200", {"is_bot": True}, "You cannot give your proxy to a bot."),
-        ("300", {}, "That proxy assignment would create a cycle."),
+        ("100", {}, "You can't give your proxy to yourself."),
+        ("200", {"is_member": False}, "That person isn't on this server."),
+        ("200", {"is_bot": True}, "You can't give your proxy to a bot."),
+        ("300", {}, "This person's proxy already leads back to you."),
     ],
 )
 def test_give_proxy_rejects_invalid_holders(holder, kwargs, message):
@@ -309,16 +309,16 @@ def test_revoke_proxy_returns_the_holder_and_drops_their_ballot():
     assert services.revoke_proxy(poll, "100") == "200"
     assert poll.procurations == {}
     assert poll.proxy_ballots == {}
-    with pytest.raises(voting.BallotError, match="You don't have an active proxy."):
+    with pytest.raises(voting.BallotError, match="You haven't given anyone your proxy."):
         services.revoke_proxy(poll, "100")
 
 
 def test_proxies_cannot_change_once_the_poll_is_closed():
     poll = _poll(status="closed", procurations={"100": "200"})
 
-    with pytest.raises(voting.BallotError, match="This election is closed.") as error:
+    with pytest.raises(voting.BallotError, match="This poll is closed.") as error:
         services.give_proxy(poll, "100", "300")
-    with pytest.raises(voting.BallotError, match="This election is closed."):
+    with pytest.raises(voting.BallotError, match="This poll is closed."):
         services.revoke_proxy(poll, "100")
 
     assert poll.procurations == {"100": "200"}
@@ -356,7 +356,7 @@ def test_proxies_given_before_voting_carry_over_when_it_starts(tmp_path, status)
 def test_proxies_cannot_change_in_a_cancelled_poll():
     poll = _poll(status="cancelled")
 
-    with pytest.raises(voting.BallotError, match="That election was cancelled.") as error:
+    with pytest.raises(voting.BallotError, match="This poll was cancelled.") as error:
         services.give_proxy(poll, "100", "200")
 
     assert i18n.ballot_error(error.value, "fr") == "Ce sondage a été annulé."

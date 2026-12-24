@@ -19,7 +19,7 @@ def test_parse_ranking_accepts_ties_and_implicitly_ranks_omitted_candidates():
     [
         ("", "ranking is empty"),
         ("Alpha > Alpha", "appears twice"),
-        ("Unknown", "Unknown candidate"),
+        ("Unknown", "There is no option"),
     ],
 )
 def test_parse_ranking_rejects_invalid_ballots(text, message):
@@ -28,7 +28,7 @@ def test_parse_ranking_rejects_invalid_ballots(text, message):
 
 
 def test_parse_grades_requires_every_candidate_and_enforces_bounds():
-    with pytest.raises(voting.BallotError, match="grade every candidate"):
+    with pytest.raises(voting.BallotError, match="Grade every option"):
         voting.parse_grades("Alpha: 3", ["Alpha", "Beta"], 5)
     with pytest.raises(voting.BallotError, match="between 0 and 5"):
         voting.parse_grades("Alpha: 6, Beta: 2", ["Alpha", "Beta"], 5)
