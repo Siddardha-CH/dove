@@ -297,7 +297,7 @@ async def _run_smoke(token, guild_id, database_path):
         candidate_text = "\n".join(
             field.value
             for field in poll_message.embeds[0].fields
-            if field.name.startswith("Candidates")
+            if field.name.startswith("Options")
         )
         assert "Community garden" in candidate_text
         assert "Discarded idea" not in candidate_text
@@ -432,7 +432,7 @@ async def _run_smoke(token, guild_id, database_path):
                 async for message in channel.history(limit=100)
                 if message.id != mode_poll.id
                 and message.embeds
-                and message.embeds[0].title == f"{mode_election.title} — Results"
+                and message.embeds[0].title == f"{discord.utils.escape_markdown(mode_election.title)}: Results"
             ]
             assert len(result_messages) == 1
             assert len(result_messages[0].embeds) == 1
@@ -502,7 +502,7 @@ async def _run_smoke(token, guild_id, database_path):
             async for message in channel.history(limit=100)
             if message.id != two_round_poll.id
             and message.embeds
-            and message.embeds[0].title == f"{two_round_election.title} — Results"
+            and message.embeds[0].title == f"{discord.utils.escape_markdown(two_round_election.title)}: Results"
         ]
         assert len(two_round_results) == 1
         assert len(two_round_results[0].embeds) == 1
@@ -561,7 +561,7 @@ async def _run_smoke(token, guild_id, database_path):
             async for message in channel.history(limit=100)
             if message.id != dummy_poll.id
             and message.embeds
-            and message.embeds[0].title == f"{dummy_election.title} — Results"
+            and message.embeds[0].title == f"{discord.utils.escape_markdown(dummy_election.title)}: Results"
         ]
         assert len(dummy_result_messages) == 1
         ballot_count = next(

@@ -182,7 +182,7 @@ async def _run_comprehensive(token, guild_id, database_path):
             async for message in channel.history(limit=100)
             if message.id != kapproval_poll.id
             and message.embeds
-            and message.embeds[0].title == f"{kapproval_election.title} — Results"
+            and message.embeds[0].title == f"{discord.utils.escape_markdown(kapproval_election.title)}: Results"
         ]
         assert len(result_messages) == 1
         # First two choices get points: A: 2, B: 2, C: 1, D: 1
