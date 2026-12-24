@@ -22,11 +22,11 @@
 
 `/election learn` explique chaque méthode dans Discord.
 
-**Syntaxe des classements.** `2 > 1 = 3` place l'option 2 en tête et les options 1 et 3 ex æquo. Les options s'écrivent par numéro ou par nom, et `~` indique aussi une égalité. Les options omises sont ex æquo à la dernière place. La k-approbation et le barème personnalisé exigent un classement complet, sans égalité.
+**Syntaxe des classements.** `2 > 1 = 3` place l'option 2 en tête et les options 1 et 3 ex æquo. Les options s'écrivent par numéro ou par nom, et `~` indique aussi une égalité. Les options omises sont ex æquo à la dernière place, sauf avec Bucklin (par tours), où elles ne reçoivent aucun soutien de ce bulletin. La k-approbation et le barème personnalisé exigent un classement complet, sans égalité.
 
 **Égalités.** Si une méthode aboutit à plusieurs gagnants, ils sont annoncés ex æquo. Le vote alternatif, les deux tours, Coombs, Baldwin et la méthode de Tideman doivent parfois aussi départager des options pendant le dépouillement. Dans ce cas, DOVE tire une graine aléatoire à la clôture et favorise les options dans l'ordre croissant de `sha256(graine + "\0" + nom)`, encodé en UTF-8. La graine est enregistrée, donc le résultat ne change pas, et elle est publiée avec les bulletins, donc chacun peut vérifier le départage. Les résultats signalent lorsqu'un tel départage a décidé du gagnant.
 
-**Ex æquo dans un bulletin.** Avec le vote alternatif et les deux tours, un bulletin qui place en tête plusieurs options encore en lice n'est pas compté tant qu'il en reste plus d'une. Avec Coombs et Kim-Roush, un bulletin qui place plusieurs options à la dernière place répartit son vote contre à parts égales entre elles.
+**Ex æquo dans un bulletin.** Avec le vote alternatif et les deux tours, un bulletin qui place en tête plusieurs options encore en lice répartit sa voix à parts égales entre elles. Avec Coombs et Kim-Roush, un bulletin qui place plusieurs options à la dernière place répartit son vote contre à parts égales entre elles.
 
 ## Utilisation
 
@@ -62,7 +62,7 @@ Les commandes marquées * sont réservées au créateur du sondage et aux membre
 | Gérer ses données | `/privacy export`, `erase` |
 
 - **Modification :** une fois le vote ouvert, seuls l'heure de clôture et le rappel peuvent changer.
-- **Résultats :** ils n'apparaissent qu'après la clôture. Pour les classements, `compare` montre ce qu'auraient donné les autres méthodes applicables.
+- **Résultats :** ils n'apparaissent qu'après la clôture. Pour les classements, `compare` montre ce qu'auraient donné les autres méthodes applicables. Quand une méthode change, les sondages existants gardent les règles en vigueur à leur création ; `recompute` recompte un sondage avec les règles actuelles, sans changer son résultat officiel.
 - **Publication :** `ballots` publie les bulletins dans le salon, et `export` envoie un fichier JSON contenant tout ce qu'il faut pour refaire le dépouillement. Les deux omettent les noms sauf avec `identified`, que le sondage doit autoriser par `public_ballots`.
 - **Procurations :** le mandataire dépose un bulletin distinct pour chaque personne qu'il représente. Par défaut, une personne ne peut détenir qu'une seule procuration par sondage, et un votant qui révoque ou change la sienne ne peut plus en donner. `/settings proxies` modifie ces deux limites.
 

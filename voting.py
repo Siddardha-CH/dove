@@ -14,12 +14,30 @@ from typing import Any, Callable
 import numpy as np
 import whalrus as w
 from whalrus.utils.utils import cached_property  # Rule.delete_cache() only clears this kind
+from whalrus.utils.utils import NiceDict
 
 logging.getLogger().setLevel(logging.ERROR)  # whalrus warns about partial ballots
 
 # Internal tie-breaks. Options reach whalrus as "00", "01"… in tie_break_order(), so this
 # follows the poll's random draw, or the alphabetical order of names without one.
 ASC = w.Priority.ASCENDING
+
+
+# Polls remember the version they were created with, so a change to a method never changes the
+# result of an existing poll.
+#   0: polls created before versions existed
+#   1: see _CHANGED_RULES (issues #116 and #117)
+CURRENT_RULES = 1
+
+# Methods that count differently in each version than in the one before
+_CHANGED_RULES = {
+    1: {"irv", "two_round", "bucklin_rounds", "coombs", "nanson", "majority_judgment"},
+}
+
+
+def rules_changed_since(rule_key: str, version: int) -> bool:
+    """Tell whether a method counts differently now than in the given version."""
+    return any(rule_key in rules for n, rules in _CHANGED_RULES.items() if n > version)
 
 
 class BallotError(ValueError):
@@ -60,8 +78,35 @@ def _simple(cls, **extra):
     return f
 
 
-def _PLUR():
-    return w.RulePlurality(converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN))
+class _RuleSplitPlurality(w.RulePlurality):
+    """One vote per ballot, split equally between the options tied for first (issue #116).
+    A ballot that ties every remaining option can't tell them apart, and counts for none."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, converter=w.ConverterBallotToOrder(), **kwargs)
+
+    @cached_property
+    def _gross_scores_and_weights_quicker_(self):
+        scores = {c: 0 for c in self.candidates_}
+        for ballot in self.profile_converted_:
+            levels = ballot.as_weak_order
+            first = levels[0] if levels else ()
+            if len(first) == 1:
+                scores[next(iter(first))] += 1
+            elif len(first) < len(scores):
+                for c in first:
+                    scores[c] += Fraction(1, len(first))
+        total = len(self.profile_converted_)
+        return {"gross_scores": NiceDict(scores),
+                "weights": NiceDict({c: total for c in scores})}
+
+
+def _PLUR(opt: dict):
+    if opt["rules"] >= 1:
+        return _RuleSplitPlurality(tie_break=ASC)
+    # A ballot whose top remaining choice is a tie abstains in that round.
+    return w.RulePlurality(converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN),
+                           tie_break=ASC)
 
 
 class _ScorerSplitVeto(w.Scorer):
@@ -99,21 +144,53 @@ def _ranked_pairs(ballots, cands, opt):
 
 
 def _irv(ballots, cands, opt):
-    # A ballot whose top remaining choice is a tie (or that has run out of ranked
-    # candidates) is "exhausted" for that round instead of being broken arbitrarily.
-    return w.RuleIRV(ballots, candidates=cands, tie_break=_tie_break(opt), base_rule=_PLUR())
+    return w.RuleIRV(ballots, candidates=cands, tie_break=_tie_break(opt), base_rule=_PLUR(opt))
 
 
 def _two_round(ballots, cands, opt):
-    return w.RuleTwoRound(ballots, candidates=cands, tie_break=_tie_break(opt), rule1=_PLUR(), rule2=_PLUR())
+    return w.RuleTwoRound(ballots, candidates=cands, tie_break=_tie_break(opt), rule1=_PLUR(opt),
+                          rule2=_PLUR(opt))
+
+
+class _RuleCoombsMajority(w.RuleCoombs):
+    """Coombs, stopping as soon as an option has more than half of the first choices (issue
+    #117). The other options keep the order in which they would have been eliminated."""
+
+    @cached_property
+    def order_(self):
+        order = super().order_
+        for elimination in self.eliminations_:
+            firsts = _PLUR({"rules": 1})(
+                self.profile_converted_, candidates=elimination.rule_.candidates_
+            ).gross_scores_
+            total = len(self.profile_converted_)
+            # Ballots that tie every remaining option are split between them all.
+            shared = Fraction(total - sum(firsts.values()), len(firsts))
+            for c, votes in firsts.items():
+                if 2 * (votes + shared) > total:
+                    return [{c}, *(level - {c} for level in order if level != {c})]
+        return order
+
+
+def _nanson(ballots, cands, opt):
+    # Nanson's own text eliminates options at the average too (issue #117).
+    elimination = w.EliminationBelowAverage(strict=opt["rules"] < 1)
+    return w.RuleNanson(ballots, candidates=cands, tie_break=_tie_break(opt), elimination=elimination)
 
 
 def _coombs(ballots, cands, opt):
-    return w.RuleCoombs(ballots, candidates=cands, tie_break=_tie_break(opt), base_rule=_SPLIT_VETO())
+    rule = _RuleCoombsMajority if opt["rules"] >= 1 else w.RuleCoombs
+    return rule(ballots, candidates=cands, tie_break=_tie_break(opt), base_rule=_SPLIT_VETO())
 
 
 def _kim_roush(ballots, cands, opt):
     return w.RuleKimRoush(ballots, candidates=cands, tie_break=_tie_break(opt), base_rule=_SPLIT_VETO())
+
+
+def _bucklin_rounds(ballots, cands, opt):
+    # Since version 1, an option left out of a ballot never gets its support (issue #116).
+    scorer = w.ScorerBucklin(unordered_receive_points=opt["rules"] < 1)
+    return w.RuleBucklinByRounds(ballots, candidates=cands, tie_break=_tie_break(opt), scorer=scorer)
 
 
 def _kapproval(ballots, cands, opt):
@@ -131,8 +208,29 @@ def _range(ballots, cands, opt):
                              converter=w.ConverterBallotToGrades(scale=scale))
 
 
+class _RuleMedianRemoval(w.RuleMajorityJudgment):
+    """Majority Judgment as its authors define it: tied options are compared after removing one
+    median grade at a time, so only identical grades stay tied (issue #117)."""
+
+    @cached_property
+    def scores_(self):
+        grades = {c: [] for c in self.candidates_}
+        for ballot in self.profile_converted_:
+            for c in self.candidates_:
+                grades[c].append(ballot.as_dict[c])
+        scores = {}
+        for c, left in grades.items():
+            left.sort()
+            scores[c] = tuple(left.pop((len(left) - 1) // 2) for _ in range(len(left)))
+        return scores
+
+    def compare_scores(self, one, another):
+        return (one > another) - (one < another)
+
+
 def _mj(ballots, cands, opt):
-    return w.RuleMajorityJudgment(ballots, candidates=cands, tie_break=ASC,
+    rule = _RuleMedianRemoval if opt["rules"] >= 1 else w.RuleMajorityJudgment
+    return rule(ballots, candidates=cands, tie_break=ASC,
                                   scale=w.ScaleRange(0, opt.get("max_grade", 10)))
 
 
@@ -149,8 +247,8 @@ _SPECS = [
     RuleSpec("range", "Range voting (Score voting)", "grades",
              "Grade every option. Highest average grade wins.", _range, "Graded", ("max_grade",)),
     RuleSpec("majority_judgment", "Majority Judgment", "grades",
-             "Grade every option. Highest median grade wins (ties broken by the "
-             "usual majority-gauge procedure).", _mj, "Graded", ("max_grade",)),
+             "Grade every option. Highest median grade wins. Ties are broken by removing one "
+             "median grade at a time.", _mj, "Graded", ("max_grade",)),
     # --- scoring from rankings
     RuleSpec("borda", "Borda count", "ranking",
              "Points for each rank (last = 0 … first = n-1). Most points wins.",
@@ -168,7 +266,7 @@ _SPECS = [
     RuleSpec("bucklin_rounds", "Bucklin (by rounds)", "ranking",
              "Count support cumulatively by rank until at least one option exceeds 50%; then rank options "
              "by their support in that round.",
-             _simple(w.RuleBucklinByRounds), "Positional"),
+             _bucklin_rounds, "Positional"),
     # --- elimination
     RuleSpec("irv", "Instant-Runoff (IRV / Alternative Vote)", "ranking",
              "Repeatedly eliminate the option with the fewest first choices.",
@@ -178,15 +276,15 @@ _SPECS = [
              "using each ballot's higher-ranked finalist.",
              _two_round, "Elimination"),
     RuleSpec("coombs", "Coombs", "ranking",
-             "Repeatedly eliminate the option ranked last by the most voters.",
+             "Repeatedly eliminate the option ranked last by the most voters, until one has a "
+             "majority of first choices.",
              _coombs, "Elimination"),
     RuleSpec("baldwin", "Baldwin", "ranking",
              "Repeatedly eliminate the option with the lowest Borda score.",
              _simple(w.RuleBaldwin), "Elimination"),
     RuleSpec("nanson", "Nanson", "ranking",
-             "Repeatedly eliminate options with below-average Borda score.",
-             _simple(w.RuleNanson),
-             "Elimination"),
+             "Repeatedly eliminate options with a Borda score at or below the average.",
+             _nanson, "Elimination"),
     RuleSpec("kim_roush", "Kim-Roush", "ranking",
              "Repeatedly eliminate every option that is ranked last more often than average.",
              _kim_roush, "Elimination"),
@@ -195,13 +293,14 @@ _SPECS = [
              "An option who beats every other one head-to-head wins "
              "(if none exists, all options are tied).", _simple(w.RuleCondorcet), "Condorcet"),
     RuleSpec("copeland", "Copeland", "ranking",
-             "Score = head-to-head wins minus losses. Highest wins.",
+             "One point per head-to-head win, half a point per tie. Most points wins.",
              _simple(w.RuleCopeland), "Condorcet"),
     RuleSpec("maximin", "Maximin (Simpson-Kramer)", "ranking",
              "Rank by each option's worst head-to-head result.",
              _simple(w.RuleMaximin), "Condorcet"),
     RuleSpec("schulze", "Schulze", "ranking",
-             "Strongest-path Condorcet method.", _simple(w.RuleSchulze), "Condorcet"),
+             "Condorcet method based on the strongest paths between options. A head-to-head win "
+             "counts by its margin.", _simple(w.RuleSchulze), "Condorcet"),
     RuleSpec("ranked_pairs", "Ranked Pairs (Tideman)", "ranking",
              "Lock in the strongest head-to-head majorities that don't create a cycle.",
              _ranked_pairs, "Condorcet"),
@@ -217,7 +316,7 @@ _RULE_LOCALIZATION = {
     "veto": ("Vote par veto (anti-pluralité)", "Chacun oppose son veto à une option. Celle qui reçoit le moins de vetos gagne.", "https://en.wikipedia.org/wiki/Anti-plurality_voting"),
     "approval": ("Vote par approbation", "Approuvez autant d'options que vous le souhaitez. Celle qui reçoit le plus d'approbations gagne.", "https://en.wikipedia.org/wiki/Approval_voting"),
     "range": ("Vote par notes (vote par valeurs)", "Notez chaque option. La meilleure moyenne l'emporte.", "https://en.wikipedia.org/wiki/Range_voting"),
-    "majority_judgment": ("Jugement majoritaire", "Notez chaque option. La meilleure médiane l'emporte, avec départage par la procédure du jugement majoritaire.", "https://en.wikipedia.org/wiki/Majority_judgment"),
+    "majority_judgment": ("Jugement majoritaire", "Notez chaque option. La meilleure médiane l'emporte. Les égalités sont départagées en retirant une note médiane à la fois.", "https://en.wikipedia.org/wiki/Majority_judgment"),
     "borda": ("Décompte de Borda", "Chaque rang rapporte des points (dernier = 0, premier = n−1). Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Borda_count"),
     "kapproval": ("Vote par k-approbation", "Chacune de vos k options préférées reçoit un point. Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Approval_voting"),
     "positional": ("Décompte positionnel (barème personnalisé)", "Vous définissez les points de chaque rang, par exemple 5, 3, 1. Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Positional_voting"),
@@ -225,14 +324,14 @@ _RULE_LOCALIZATION = {
     "bucklin_rounds": ("Méthode de Bucklin (par tours)", "On cumule le soutien rang par rang jusqu'à ce qu'au moins une option dépasse 50 % ; les options sont ensuite classées selon leur soutien à ce tour.", "https://en.wikipedia.org/wiki/Bucklin_voting"),
     "irv": ("Vote alternatif (second tour instantané)", "On élimine à répétition l'option ayant le moins de premiers choix.", "https://en.wikipedia.org/wiki/Instant-runoff_voting"),
     "two_round": ("Scrutin à deux tours", "Seuls les premiers choix comptent au premier tour. Au second, chaque bulletin soutient celle des deux options en tête qu'il classe le mieux.", "https://en.wikipedia.org/wiki/Two-round_system"),
-    "coombs": ("Méthode de Coombs", "On élimine à répétition l'option classée dernière par le plus grand nombre de votants.", "https://en.wikipedia.org/wiki/Coombs%27_method"),
+    "coombs": ("Méthode de Coombs", "On élimine à répétition l'option classée dernière par le plus grand nombre de votants, jusqu'à ce qu'une option ait la majorité des premiers choix.", "https://en.wikipedia.org/wiki/Coombs%27_method"),
     "baldwin": ("Méthode de Baldwin", "On élimine à répétition l'option ayant le plus faible score de Borda.", "https://en.wikipedia.org/wiki/Baldwin_method"),
-    "nanson": ("Méthode de Nanson", "On élimine à répétition les options dont le score de Borda est inférieur à la moyenne.", "https://en.wikipedia.org/wiki/Nanson%27s_method"),
+    "nanson": ("Méthode de Nanson", "On élimine à répétition les options dont le score de Borda est inférieur ou égal à la moyenne.", "https://en.wikipedia.org/wiki/Nanson%27s_method"),
     "kim_roush": ("Méthode de Kim-Roush", "On élimine à répétition les options classées dernières plus souvent que la moyenne.", "https://en.wikipedia.org/wiki/Sequential_elimination_method"),
     "condorcet": ("Méthode de Condorcet", "Gagne l'option qui bat chacune des autres en duel. En l'absence d'une telle option, elles sont ex æquo.", "https://en.wikipedia.org/wiki/Condorcet_method"),
-    "copeland": ("Méthode de Copeland", "Le score correspond aux duels gagnés moins les duels perdus. Le score le plus élevé gagne.", "https://en.wikipedia.org/wiki/Copeland%27s_method"),
+    "copeland": ("Méthode de Copeland", "Un point par duel gagné, un demi-point par duel à égalité. Le total le plus élevé gagne.", "https://en.wikipedia.org/wiki/Copeland%27s_method"),
     "maximin": ("Maximin (Simpson-Kramer)", "Les options sont classées selon leur résultat le plus faible en duel.", "https://en.wikipedia.org/wiki/Condorcet_method"),
-    "schulze": ("Méthode de Schulze", "Méthode de Condorcet fondée sur les chemins les plus forts entre les options.", "https://en.wikipedia.org/wiki/Schulze_method"),
+    "schulze": ("Méthode de Schulze", "Méthode de Condorcet fondée sur les chemins les plus forts entre les options. Un duel gagné compte selon son écart de voix.", "https://en.wikipedia.org/wiki/Schulze_method"),
     "ranked_pairs": ("Méthode de Tideman (paires classées)", "On valide les majorités en duel les plus fortes tant qu'elles ne créent pas de cycle.", "https://en.wikipedia.org/wiki/Ranked_pairs"),
     "black": ("Méthode de Black", "Le gagnant de Condorcet l'emporte s'il existe ; sinon, le décompte de Borda est utilisé.", "https://en.wikipedia.org/wiki/Black%27s_method"),
     "dodgson": ("Méthode de Dodgson simplifiée", "Approxime le nombre minimal d'échanges de rang nécessaires pour devenir gagnant de Condorcet.", "https://en.wikipedia.org/wiki/Dodgson%27s_method"),
@@ -274,10 +373,12 @@ def _resolve(token: str, candidates: list[str]) -> str:
     raise BallotError(f"There is no option “{token}”.")
 
 
-def parse_ranking(text: str, candidates: list[str], strict_only: bool = False) -> list[list[str]]:
+def parse_ranking(text: str, candidates: list[str], strict_only: bool = False,
+                  listed_only: bool = False) -> list[list[str]]:
     """
     'B > A = C > D'  ->  [['B'], ['A','C'], ['D']]   (a weak order, best first)
-    Candidates left out are considered ranked below everyone listed (tied).
+    Candidates left out are considered ranked below everyone listed (tied). With `listed_only`,
+    they are not in the result; the count then adds them (see _complete_ranking).
     Accepts numbers instead of names. Separator for ties: '=' or '~'.
     """
     text = text.strip()
@@ -300,7 +401,8 @@ def parse_ranking(text: str, candidates: list[str], strict_only: bool = False) -
     if rest:
         if strict_only:
             raise BallotError("This method needs every option ranked. Missing: " + ", ".join(rest))
-        levels.append(rest)
+        if not listed_only:
+            levels.append(rest)
     return levels
 
 
@@ -348,6 +450,23 @@ def parse_points(text: str, n_candidates: int) -> list[int]:
 # stored form per kind:
 #   single/veto: "name"        ranking: [["A"],["B","C"]]
 #   approval:    ["A","B"]     grades:  {"A": 7, ...}
+# Since version 1 of the rules, options left out of a ranking are not stored. Older ballots end
+# with a level that ties them, exactly as if the voter had tied them for last.
+def left_out(ranking: list[list[str]], candidates: list[str]) -> list[str]:
+    listed = {c for level in ranking for c in level}
+    return [c for c in candidates if c not in listed]
+
+
+def _complete_ranking(ranking: list[list[str]], candidates: list[str]) -> list[list[str]]:
+    rest = left_out(ranking, candidates)
+    return [*ranking, rest] if rest else ranking
+
+
+def assume_left_out(ranking: list[list[str]]) -> list[list[str]]:
+    """Read several options tied for last in an older ballot as options the voter left out."""
+    return ranking[:-1] if len(ranking) > 1 and len(ranking[-1]) > 1 else ranking
+
+
 def to_whalrus_ballot(kind: str, data: Any, candidates: list[str]):
     cset = set(candidates)
     if kind == "single":
@@ -413,9 +532,13 @@ def _rename(data: Any, aliases: dict[str, str]) -> Any:
     return aliases[data]
 
 
-def _prepare(kind: str, raw_ballots: list, order: list[str]) -> tuple[list, dict[str, str]]:
+def _prepare(kind: str, raw_ballots: list, order: list[str],
+             listed_only: bool = False) -> tuple[list, dict[str, str]]:
     """Return whalrus ballots in which options are named by their rank in `order`,
-    and the mapping from these aliases to the real names."""
+    and the mapping from these aliases to the real names. Options left out of a ranking are
+    tied for last, unless `listed_only`."""
+    if kind == "ranking" and not listed_only:
+        raw_ballots = [_complete_ranking(b, order) for b in raw_ballots]
     names = {f"{i:02d}": c for i, c in enumerate(order)}
     aliases = {c: alias for alias, c in names.items()}
     return [to_whalrus_ballot(kind, _rename(b, aliases), list(names)) for b in raw_ballots], names
@@ -475,15 +598,17 @@ def _other_orders(order: list[str]):
 
 
 def evaluate(rule_key: str, kind: str, raw_ballots: list, candidates: list[str],
-             options: dict | None = None, seed: str | None = None) -> Outcome:
+             options: dict | None = None, seed: str | None = None,
+             rules_version: int = CURRENT_RULES) -> Outcome:
     spec = RULES[rule_key]
-    options = options or {}
+    options = (options or {}) | {"rules": rules_version}
+    listed_only = rule_key == "bucklin_rounds" and rules_version >= 1
     if not raw_ballots:
         return Outcome(rule_key, [], [], None, error=NO_BALLOTS)
     order = tie_break_order(candidates, seed)
 
     def run(order: list[str], **extra) -> Outcome:
-        wballots, names = _prepare(kind, raw_ballots, order)
+        wballots, names = _prepare(kind, raw_ballots, order, listed_only)
         return _run(rule_key, lambda b, c: spec.build(b, c, options | extra), wballots, names)
 
     outcome = run(order)
@@ -499,10 +624,9 @@ def evaluate(rule_key: str, kind: str, raw_ballots: list, candidates: list[str],
 
 # Extra rules that can be derived from *ranked* ballots in "compare" mode
 _DERIVED = {
-    "plurality": ("Plurality (top choice only)", lambda b, c: w.RulePlurality(
-        b, candidates=c, tie_break=ASC,
-        converter=w.ConverterBallotToPlurality(priority=w.Priority.ABSTAIN))),
-    "veto": ("Veto (last choice only)", lambda b, c: _SPLIT_VETO(
+    "plurality": ("Plurality (top choice only)", lambda b, c, opt: _PLUR(opt)(
+        b, candidates=c)),
+    "veto": ("Veto (last choice only)", lambda b, c, opt: _SPLIT_VETO(
         b, candidates=c, tie_break=ASC)),
 }
 
@@ -512,16 +636,20 @@ def breaks_ties_while_counting(rule_key: str) -> bool:
 
 
 def compare_rankings(raw_ballots: list, candidates: list[str],
-                     seed: str | None = None) -> dict[str, Outcome]:
+                     seed: str | None = None,
+                     rules_version: int = CURRENT_RULES) -> dict[str, Outcome]:
     """Run every option-free rule on the same ranked ballots. Returns {label: Outcome}."""
     results: dict[str, Outcome] = {}
     if not raw_ballots:
         return results
     wballots, names = _prepare("ranking", raw_ballots, tie_break_order(candidates, seed))
     for key, (label, builder) in _DERIVED.items():
-        results[label] = _run(key, builder, wballots, names)
+        results[label] = _run(
+            key, lambda b, c, build=builder: build(b, c, {"rules": rules_version}), wballots, names
+        )
     for key in COMPARABLE_ON_RANKINGS:
-        results[RULES[key].label] = evaluate(key, "ranking", raw_ballots, candidates, seed=seed)
+        results[RULES[key].label] = evaluate(key, "ranking", raw_ballots, candidates, seed=seed,
+                                             rules_version=rules_version)
     return results
 
 

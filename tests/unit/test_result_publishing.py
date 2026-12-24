@@ -219,6 +219,7 @@ def test_results_say_when_a_tie_break_decided_the_winner(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "store", store)
     election = _tied_irv_election(store)
     election.status = "closed"
+    election.rules_version = voting.CURRENT_RULES
 
     def description():
         return bot.results_embed(election, bot.tally(election)).description

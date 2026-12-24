@@ -174,7 +174,8 @@ def test_coombs_splits_an_elimination_vote_between_options_tied_for_last():
     ]
 
     rule = voting._coombs(
-        [voting.to_whalrus_ballot("ranking", b, list("ABCD")) for b in ballots], set("ABCD"), {}
+        [voting.to_whalrus_ballot("ranking", b, list("ABCD")) for b in ballots], set("ABCD"),
+        {"rules": voting.CURRENT_RULES},
     )
     first_round = rule.eliminations_[0].rule_
 

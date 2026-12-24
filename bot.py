@@ -174,6 +174,16 @@ def poll_embed(e: Election) -> discord.Embed:
         f"[{_t(e.guild_id, 'Wikipedia')}]({spec.wikipedia_url})",
         inline=False,
     )
+    if v.rules_changed_since(e.rule_key, e.rules_version):
+        em.add_field(
+            name=_t(e.guild_id, "Earlier rules"),
+            value=_t(
+                e.guild_id,
+                "This method has changed since the poll was created. The poll keeps its original "
+                "rules.",
+            ),
+            inline=False,
+        )
     if e.eligible_role_id is not None:
         em.add_field(
             name=_t(e.guild_id, "Who can vote"), value=f"<@&{e.eligible_role_id}>", inline=True
@@ -364,7 +374,33 @@ def _result_chart(e: Election) -> tuple[str, list[str]]:
     return label, lines
 
 
-def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
+def _rules_note(e: Election, recompute: bool) -> str:
+    """Say which rules counted a poll, if the method has changed since the poll was created."""
+    if not v.rules_changed_since(e.rule_key, e.rules_version):
+        if not recompute:
+            return ""
+        return _t(e.guild_id, "This method hasn't changed since the poll was created.") + "\n\n"
+    if not recompute:
+        return _t(
+            e.guild_id,
+            "This method has changed since the poll was created. This is the result with the "
+            "original rules. To count again with the current ones, use `/election results` with "
+            "`recompute`.",
+        ) + "\n\n"
+    note = _t(
+        e.guild_id,
+        "**Counted again with the current rules.** The poll's official result hasn't changed.",
+    )
+    if e.rule_key == "bucklin_rounds":
+        note += " " + _t(
+            e.guild_id,
+            "Older ballots don't show which options were left out, so several options tied for "
+            "last are treated as left out.",
+        )
+    return note + "\n\n"
+
+
+def results_embed(e: Election, outcome: v.Outcome, *, recompute: bool = False) -> discord.Embed:
     spec = v.RULES[e.rule_key]
     if outcome.error:
         return discord.Embed(
@@ -399,7 +435,7 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
         )
     em = discord.Embed(
         title=f"{_md(e.title)}: {_t(e.guild_id, 'Results')}",
-        description=_test_poll_notice(e) + head,
+        description=_test_poll_notice(e) + _rules_note(e, recompute) + head,
         color=GOLD,
     )
     _add_chunked_lines(
@@ -694,7 +730,15 @@ def describe_ballot(e: Election, data) -> str:
         return _t(e.guild_id, "Approved: {choices}", choices=approved)
     if k == "grades":
         return "\n".join(f"• {_md(c)}: **{g}**" for c, g in data.items())
-    return " > ".join(" = ".join(f"**{_md(c)}**" for c in level) for level in data)
+    ranking = " > ".join(" = ".join(f"**{_md(c)}**" for c in level) for level in data)
+    missing = v.left_out(data, e.candidates)
+    if missing:
+        ranking += _t(
+            e.guild_id,
+            " (left out: {options})",
+            options=", ".join(f"**{_md(c)}**" for c in missing),
+        )
+    return ranking
 
 
 class PickOneView(discord.ui.View):
@@ -790,7 +834,9 @@ class RankingModal(discord.ui.Modal):
             return
         spec = v.RULES[e.rule_key]
         try:
-            ranking = v.parse_ranking(self.field.value, e.candidates, spec.strict_only)
+            ranking = v.parse_ranking(
+                self.field.value, e.candidates, spec.strict_only, listed_only=e.rules_version >= 1
+            )
         except v.BallotError as err:
             return await interaction.response.send_message(
                 _t(
@@ -1329,9 +1375,6 @@ class MyBallotButton(
             )
         user_id = str(interaction.user.id)
         data = effective_ballot_for(e, user_id)
-        # In dummy mode, data may be a list of ballots; show the last one
-        if e.dummy and isinstance(data, list):
-            data = data[-1] if data else None
         text = (
             (
                 _t(e.guild_id, "Your proxy's ballot: {ballot}", ballot=describe_ballot(e, data))
@@ -1763,14 +1806,27 @@ def _get_proxy_effective_ballots(e: Election) -> list:
     return [data for _, data in effective_ballots(e)]
 
 
-def tally(e: Election) -> v.Outcome:
+def _ballots_to_count(e: Election, recompute: bool) -> tuple[list, int]:
+    """Return the ballots of a poll and the version of the rules that counts them."""
+    ballots = _get_proxy_effective_ballots(e)
+    if not recompute:
+        return ballots, e.rules_version
+    if e.ballot_kind == "ranking" and e.rules_version < 1:
+        ballots = [v.assume_left_out(ballot) for ballot in ballots]
+    return ballots, v.CURRENT_RULES
+
+
+def tally(e: Election, *, recompute: bool = False) -> v.Outcome:
+    """Count a poll with its own rules, or with the current ones if `recompute`."""
+    ballots, rules_version = _ballots_to_count(e, recompute)
     return v.evaluate(
         e.rule_key,
         e.ballot_kind,
-        [data for _, data in effective_ballots(e)],
+        ballots,
         e.candidates,
         e.options,
         seed=e.tie_break_seed,
+        rules_version=rules_version,
     )
 
 
@@ -2836,9 +2892,15 @@ async def _delete_elections(*elections: Election):
 @app_commands.describe(
     election_id="The poll number / Numéro du sondage",
     compare="Compare other methods, for ranked ballots / Comparer d'autres méthodes de classement",
+    recompute="Count again with the current rules / Recompter avec les règles actuelles",
 )
 @app_commands.autocomplete(election_id=_polls("closed"))
-async def results(interaction: discord.Interaction, election_id: int, compare: bool = False):
+async def results(
+    interaction: discord.Interaction,
+    election_id: int,
+    compare: bool = False,
+    recompute: bool = False,
+):
     e = await _get(interaction, election_id)
     if not e:
         return
@@ -2862,11 +2924,13 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
             ephemeral=True,
         )
     await interaction.response.defer()
-    outcome = await asyncio.to_thread(tally, e)
-    for result_page in _result_pages(results_embed(e, outcome), e.guild_id):
+    outcome = await asyncio.to_thread(tally, e, recompute=recompute)
+    for result_page in _result_pages(
+        results_embed(e, outcome, recompute=recompute), e.guild_id
+    ):
         await interaction.followup.send(embed=result_page)
     if compare:
-        ballots = effective_ballots(e)
+        ballots, rules_version = _ballots_to_count(e, recompute)
         if not ballots:
             comparison = discord.Embed(
                 description=_t(e.guild_id, "There are no ballots to compare."), color=GREY
@@ -2883,9 +2947,10 @@ async def results(interaction: discord.Interaction, election_id: int, compare: b
         else:
             res = await asyncio.to_thread(
                 v.compare_rankings,
-                [data for _, data in ballots],
+                ballots,
                 e.candidates,
                 seed=e.tie_break_seed,
+                rules_version=rules_version,
             )
             comparison = compare_embed(e, res)
         for comparison_page in _result_pages(comparison, e.guild_id):
@@ -3128,12 +3193,19 @@ async def learn(interaction: discord.Interaction, rule: app_commands.Choice[str]
         ties.append("Ties during the count are settled by a random draw made when the poll closes.")
     if spec.key in ("irv", "two_round"):
         ties.append(
-            "A ballot with several options tied first isn't counted until only one of them is left."
+            "A ballot with several options tied first splits its vote equally between them."
         )
+    if spec.key == "bucklin_rounds":
+        ties.append("An option left out of a ballot gets no support from it, in any round.")
     if spec.key in ("coombs", "kim_roush"):
         ties.append(
             "A ballot with several options tied for last, including those left out, splits its "
             "vote against between them."
+        )
+    if spec.key in ("bucklin_instant", "bucklin_rounds"):
+        ties.append(
+            "The two versions of Bucklin can give different winners when ballots contain ties or "
+            "leave options out."
         )
     if ties:
         em.add_field(
@@ -3236,6 +3308,7 @@ def export_data(e: Election, *, identified: bool) -> dict:
             "created_at": e.created_at,
             "closed_at": e.closed_at,
             "tie_break_seed": e.tie_break_seed,
+            "rules_version": e.rules_version,
         },
         "results": {
             "winners": outcome.winners,
