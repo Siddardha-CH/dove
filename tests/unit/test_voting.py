@@ -355,3 +355,6 @@ def test_superscript_digits_are_refused_like_any_unknown_option():
     with pytest.raises(voting.BallotError, match="There is no option “²”"):
         voting.parse_ranking("² > 1", ["Alpha", "Beta"])
     assert voting.parse_candidate_name("m²") == "m²"
+    with pytest.raises(voting.BallotError, match="There is no option “²”"):
+        voting.parse_grades("²: 3, 1: 4", ["Alpha", "Beta"], 5)
+    assert voting.parse_ranking("٢ > ١", ["Alpha", "Beta"]) == [["Beta"], ["Alpha"]]

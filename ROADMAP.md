@@ -20,11 +20,9 @@ Don't choose for them, and don't write code for these first. Ask, with a recomme
 |---|---|
 | #116 | How tied and unlisted options count in Bucklin, IRV and two-round (and Coombs and Kim-Roush) |
 | #117 | Which version of Majority Judgment, Nanson, Coombs and Schulze to use. The issue suggests one for the first two |
-| #102 | The operator's identity, contact address, host and country, for `PRIVACY.md` and `TERMS.md`. Never fill these in from Git history or an account's email |
-| PR #131 | An outside contributor's fix for #91, which `fix/closing-results` also fixes. The owner decides whether to merge, credit or close it |
 | French text | A native speaker should read `i18n.py`: every message was rewritten |
 
-#102 is the most pressing: the bot is in production and people have no address for a data request.
+`PRIVACY.md` and `TERMS.md` are templates with blanks on purpose: the completed versions are the ones the owner published in the Discord developer portal. When `PRIVACY.md` changes, remind the owner to update the published version.
 
 ## 3. Voting rules, once decided (#116, then #117)
 
