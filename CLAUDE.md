@@ -2,6 +2,8 @@
 
 Discord bot for polls with 23 voting methods. Tallies are computed by `whalrus`. Production runs Python 3.13.
 
+`ROADMAP.md` says what to work on next and what needs a decision from the owner.
+
 ## Commands
 
 - `make check`: everything CI runs without Discord (lint, `fuzz.py`, unit tests, `test_bot.py`). Takes a few seconds; run it before calling a change done.
