@@ -3,9 +3,11 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 import bot
+import services
 import voting
 from store import Store
 
@@ -250,3 +252,129 @@ def test_comparison_marks_methods_decided_by_a_tie_break(tmp_path, monkeypatch):
 
     election.ballots["3"] = [["A"], ["B"]]
     assert "⚖️" not in str(compare().to_dict())
+
+
+def _forbidden():
+    return discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "Missing Permissions")
+
+
+def _close_interaction(client):
+    interaction = MagicMock(client=client, guild_id=1)
+    interaction.user.id = 99
+    interaction.response.defer = AsyncMock()
+    interaction.response.send_message = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    return interaction
+
+
+def _run_loop_at(monkeypatch, client, now):
+    monkeypatch.setattr(bot.time, "time", lambda: now)
+    asyncio.run(bot.BallotBot.auto_close.coro(client))
+
+
+@pytest.mark.parametrize("route", ["button", "slash"])
+@pytest.mark.parametrize("error", [_forbidden(), ConnectionResetError()])
+def test_failed_publication_is_reported_and_retried(tmp_path, monkeypatch, route, error):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _election(store, ["Alpha", "Beta"])
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_publish_retry_at", {})
+    client, channel, _ = _client_and_channel()
+    channel.send.side_effect = error
+    interaction = _close_interaction(client)
+
+    if route == "button":
+        asyncio.run(bot.CloseButton(election.id).callback(interaction))
+    else:
+        asyncio.run(bot.close.callback(interaction, election.id))
+
+    assert election.status == "closed"
+    interaction.followup.send.assert_awaited_once()
+    assert "couldn't be posted" in interaction.followup.send.await_args.args[0]
+    assert len(Store(path).unpublished_elections()) == 1
+
+    channel.send.reset_mock(side_effect=True)
+    _run_loop_at(monkeypatch, client, election.closed_at + 30)
+    channel.send.assert_not_awaited()
+    _run_loop_at(monkeypatch, client, election.closed_at + 90)
+    channel.send.assert_awaited_once()
+    _run_loop_at(monkeypatch, client, election.closed_at + 9000)
+    channel.send.assert_awaited_once()
+    assert Store(path).unpublished_elections() == []
+
+
+def test_results_are_published_after_a_restart_during_closing(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _election(store, ["Alpha", "Beta"])
+    services.close_election(election)
+    asyncio.run(store.save())
+
+    monkeypatch.setattr(bot, "store", Store(path))
+    monkeypatch.setattr(bot, "_publish_retry_at", {})
+    client, channel, message = _client_and_channel()
+    asyncio.run(bot.BallotBot.auto_close.coro(client))
+
+    channel.send.assert_awaited_once()
+    assert message.edit.await_args.kwargs["view"] is None
+
+
+def test_retry_resumes_after_the_pages_already_posted(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.db"))
+    election = _election(store, ["Alpha", "Beta"])
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_publish_retry_at", {})
+    pages = [discord.Embed(title=str(number)) for number in range(3)]
+    monkeypatch.setattr(bot, "_result_pages", lambda *_: pages)
+    client, channel, _ = _client_and_channel()
+    channel.send.side_effect = [None, _forbidden(), None, None]
+
+    asyncio.run(bot.close_election(client, election))
+    assert election.pending_results_page == 1
+    _run_loop_at(monkeypatch, client, election.closed_at + 90)
+
+    assert [call.kwargs["embed"].title for call in channel.send.await_args_list] == [
+        "0", "1", "1", "2",
+    ]
+    assert election.pending_results_page is None
+
+
+def test_retries_stop_after_a_day(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.db"))
+    election = _election(store, ["Alpha", "Beta"])
+    monkeypatch.setattr(bot, "store", store)
+    monkeypatch.setattr(bot, "_publish_retry_at", {})
+    client, channel, _ = _client_and_channel()
+    channel.send.side_effect = _forbidden()
+    asyncio.run(bot.close_election(client, election))
+
+    _run_loop_at(monkeypatch, client, election.closed_at + 25 * 3600)
+
+    channel.send.assert_awaited_once()
+    assert store.unpublished_elections() == []
+
+
+def test_poll_stays_open_when_closing_cannot_be_saved(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _election(store, ["Alpha", "Beta"])
+    asyncio.run(store.save())
+    monkeypatch.setattr(bot, "store", store)
+    client, channel, _ = _client_and_channel()
+    interaction = _close_interaction(client)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_write_snapshot", MagicMock(side_effect=OSError("disk full")))
+        asyncio.run(bot.CloseButton(election.id).callback(interaction))
+
+    assert election.is_open
+    assert election.tie_break_seed is None
+    assert election.ballot_order is None
+    assert store.unpublished_elections() == []
+    channel.send.assert_not_awaited()
+    assert "still open" in interaction.followup.send.await_args.args[0]
+
+    asyncio.run(bot.BallotBot.auto_close.coro(client))
+    assert Store(path).get(election.id).status == "closed"
+    channel.send.assert_awaited_once()

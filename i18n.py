@@ -170,6 +170,8 @@ _FR = {
     "Already closed (or not found).": "Déjà clôturé (ou introuvable).",
     "Only the creator or someone with **Manage Server** can close this.": "Le créateur ou une personne ayant la permission **Gérer le serveur** peut clôturer ce sondage.",
     "Poll closed.": "Sondage clôturé.",
+    "The poll couldn't be closed, so it is still open. Please try again.": "Le sondage n'a pas pu être clôturé et reste donc ouvert. Veuillez réessayer.",
+    "The results couldn't be posted in the poll's channel. Check that DOVE can send messages and embeds there. It will keep trying for 24 hours, and `/election results` shows them now.": "Les résultats n'ont pas pu être publiés dans le salon du sondage. Vérifiez que DOVE peut y envoyer des messages et des intégrations. Il réessaiera pendant 24 heures, et `/election results` les affiche dès maintenant.",
     "Election #{id} cancelled.": "Sondage n°{id} annulé.",
     "No election #{id} on this server.": "Aucun sondage n°{id} sur ce serveur.",
     "Only the creator or someone with **Manage Server** can do that.": "Le créateur ou une personne ayant la permission **Gérer le serveur** peut effectuer cette action.",

@@ -15,6 +15,7 @@ import secrets
 import signal
 import time
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -33,6 +34,12 @@ GREY = 0x697586
 store = Store(os.environ.get("BALLOTBOT_DB", "elections.json"))
 _option_approval_locks: dict[int, asyncio.Lock] = {}
 _close_locks: dict[int, asyncio.Lock] = {}
+# When to try posting a closed poll's results again. Lost on restart: retried at once.
+_publish_retry_at: dict[int, float] = {}
+PUBLISH_RETRY_PERIOD = 24 * 3600
+
+# What a Discord request can raise, including when the network is down.
+DISCORD_ERRORS = (discord.DiscordException, aiohttp.ClientError, OSError, TimeoutError)
 
 
 def _t(guild_id: int | None, text: str, **values) -> str:
@@ -544,17 +551,30 @@ async def _refresh_poll_message(bot: commands.Bot, e: Election):
         channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
         msg = await channel.fetch_message(e.message_id)
         await msg.edit(embed=poll_embed(e), view=poll_view(e))
-    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+    except DISCORD_ERRORS as exc:
         log.warning("Couldn't update poll message for election %s: %s", e.id, exc)
 
 
 async def _publish_results(bot: commands.Bot, e: Election, outcome: v.Outcome):
+    """Post the results, from the first page not posted yet.
+
+    If this fails, `pending_results_page` stays set and `auto_close` tries again.
+    """
     try:
+        pages = _result_pages(results_embed(e, outcome), e.guild_id)
         channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
-        for embed in _result_pages(results_embed(e, outcome), e.guild_id):
+        first = e.pending_results_page or 0
+        for number, embed in enumerate(pages[first:], first + 1):
             await channel.send(embed=embed)
-    except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+            e.pending_results_page = number
+        e.pending_results_page = None
+    except DISCORD_ERRORS as exc:
         log.warning("Couldn't publish results for election %s: %s", e.id, exc)
+    try:
+        await store.save()
+    except Exception:
+        # The next successful save records it.
+        log.exception("Couldn't save that results were published for election %s", e.id)
 
 
 _refresh_tasks: dict[int, asyncio.Task] = {}
@@ -1298,8 +1318,7 @@ class CloseButton(
                 ephemeral=True,
             )
         await interaction.response.defer(ephemeral=True)
-        await close_election(interaction.client, e)
-        await interaction.followup.send(_t(e.guild_id, "Poll closed."), ephemeral=True)
+        await _close_and_reply(interaction, e)
 
 
 class AcceptOptionButton(
@@ -1549,16 +1568,70 @@ async def close_election(bot: commands.Bot, e: Election):
     async with lock:
         if not e.is_open:
             return
+        previous_order = e.ballot_order
         services.close_election(e)
         refresh_task = _refresh_tasks.pop(e.id, None)
         if refresh_task is not None and refresh_task is not asyncio.current_task():
             refresh_task.cancel()
             await asyncio.gather(refresh_task, return_exceptions=True)
         _ensure_ballot_order(e)
-        await store.save()
+        try:
+            await store.save()
+        except Exception:
+            services.undo_close(e)
+            e.ballot_order = previous_order
+            schedule_refresh(bot, e)
+            raise
+        await _announce_results(bot, e)
+
+
+async def _announce_results(bot: commands.Bot, e: Election):
+    """Update a closed poll's message and post its results. Never raises: the poll is closed."""
+    try:
         outcome = await asyncio.to_thread(tally, e)
         await _refresh_poll_message(bot, e)
         await _publish_results(bot, e, outcome)
+    except Exception:
+        log.exception("Couldn't announce the results of election %s", e.id)
+    if e.pending_results_page is None:
+        _publish_retry_at.pop(e.id, None)
+    else:
+        # Wait as long as has passed since closing, so that retries get further apart.
+        now = time.time()
+        _publish_retry_at[e.id] = now + min(3600, max(60, now - (e.closed_at or now)))
+
+
+async def _retry_results(bot: commands.Bot, e: Election):
+    lock = _close_locks.setdefault(e.id, asyncio.Lock())
+    if lock.locked() or time.time() < _publish_retry_at.get(e.id, 0):
+        return
+    async with lock:
+        if time.time() - (e.closed_at or 0) > PUBLISH_RETRY_PERIOD:
+            log.warning("Giving up on publishing results for election %s", e.id)
+            e.pending_results_page = None
+            _publish_retry_at.pop(e.id, None)
+            await store.save()
+            return
+        await _announce_results(bot, e)
+
+
+async def _close_and_reply(interaction: discord.Interaction, e: Election):
+    """Close a poll for someone whose interaction was already deferred."""
+    try:
+        await close_election(interaction.client, e)
+    except Exception:
+        log.exception("Couldn't close election %s", e.id)
+        text = _t(e.guild_id, "The poll couldn't be closed, so it is still open. Please try again.")
+    else:
+        text = _t(e.guild_id, "Poll closed.")
+        if e.pending_results_page is not None:
+            text += " " + _t(
+                e.guild_id,
+                "The results couldn't be posted in the poll's channel. Check that DOVE can send "
+                "messages and embeds there. It will keep trying for 24 hours, and "
+                "`/election results` shows them now.",
+            )
+    await interaction.followup.send(text, ephemeral=True)
 
 
 # ============================================================================
@@ -1643,6 +1716,11 @@ class BallotBot(commands.Bot):
                     await close_election(self, e)
                 except Exception:
                     log.exception("auto-close failed for %s", e.id)
+        for e in store.unpublished_elections():
+            try:
+                await _retry_results(self, e)
+            except Exception:
+                log.exception("publishing results failed for %s", e.id)
 
     @auto_close.before_loop
     async def _wait(self):
@@ -2225,8 +2303,7 @@ async def close(interaction: discord.Interaction, election_id: int):
             _t(e.guild_id, "That election is already finished."), ephemeral=True
         )
     await interaction.response.defer()
-    await close_election(interaction.client, e)
-    await interaction.followup.send(_t(e.guild_id, "Poll closed."), ephemeral=True)
+    await _close_and_reply(interaction, e)
 
 
 @election.command(

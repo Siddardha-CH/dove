@@ -140,3 +140,19 @@ def test_store_loads_elections_saved_before_proxy_limits(tmp_path):
     reopened = Store(path).get(election.id)
     assert reopened.proxy_revocations == {}
     assert reopened.procurations == {"100": "300", "200": "300"}
+
+
+def test_polls_closed_before_retries_existed_are_not_published_again(tmp_path):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _create_election(store)
+    election.status = "closed"
+    asyncio.run(store.save())
+    with sqlite3.connect(path) as connection:
+        metadata = json.loads(connection.execute("SELECT metadata FROM elections").fetchone()[0])
+        del metadata["closed_at"], metadata["pending_results_page"]
+        connection.execute("UPDATE elections SET metadata = ?", (json.dumps(metadata),))
+
+    reopened = Store(path)
+    assert reopened.get(election.id).status == "closed"
+    assert reopened.unpublished_elections() == []

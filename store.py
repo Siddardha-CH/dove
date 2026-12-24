@@ -202,6 +202,9 @@ class Election:
     closes_at: float | None = None
     # Drawn when the poll closes. None: still open, or closed before seeds existed.
     tie_break_seed: str | None = None
+    closed_at: float | None = None
+    # Next results page to post in the channel. None: nothing left to post.
+    pending_results_page: int | None = None
     proposal_message_ids: list[int] = field(default_factory=list)
     dummy: bool = False
     procurations: dict[str, str] = field(default_factory=dict)
@@ -505,6 +508,13 @@ class Store:
             e
             for e in self.elections.values()
             if e.status in ("submitting", "nominating", "scheduled", "open")
+        ]
+
+    def unpublished_elections(self) -> list[Election]:
+        return [
+            e
+            for e in self.elections.values()
+            if e.status == "closed" and e.pending_results_page is not None
         ]
 
     def in_guild(self, guild_id: int) -> list[Election]:

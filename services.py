@@ -162,6 +162,16 @@ def close_election(election: Election) -> None:
     """
     election.tie_break_seed = secrets.token_hex(16)
     election.status = "closed"
+    election.closed_at = time.time()
+    election.pending_results_page = 0
+
+
+def undo_close(election: Election) -> None:
+    """Reopen a poll whose closure couldn't be saved. The next closure draws a new seed."""
+    election.tie_break_seed = None
+    election.status = "open"
+    election.closed_at = None
+    election.pending_results_page = None
 
 
 def _drop_proxy(election: Election, giver_id: str) -> str | None:
