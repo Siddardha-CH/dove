@@ -349,3 +349,9 @@ def test_comparison_reports_the_same_decisive_tie_breaks_as_the_poll():
         flagged = {label for label, o in compared.items() if o.tie_break_decided}
         expected = INTERNAL_TIE_RULES if ballots is tied else []
         assert flagged == {voting.RULES[key].label for key in expected}
+
+
+def test_superscript_digits_are_refused_like_any_unknown_option():
+    with pytest.raises(voting.BallotError, match="There is no option “²”"):
+        voting.parse_ranking("² > 1", ["Alpha", "Beta"])
+    assert voting.parse_candidate_name("m²") == "m²"

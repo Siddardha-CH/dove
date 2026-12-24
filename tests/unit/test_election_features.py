@@ -1,5 +1,8 @@
 import asyncio
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -1854,3 +1857,70 @@ def test_test_polls_are_labelled_on_the_poll_and_its_results(tmp_path, monkeypat
 
     for embed in (bot.poll_embed(election), bot.results_embed(election, bot.tally(election))):
         assert ("Test poll" in embed.description) == dummy
+
+
+def test_database_path_is_read_from_the_env_file(tmp_path):
+    (tmp_path / ".env").write_text("BALLOTBOT_DB=custom.db\n")
+    root = os.path.dirname(bot.__file__)
+    for name in ("bot.py", "i18n.py", "services.py", "store.py", "voting.py"):
+        shutil.copy(os.path.join(root, name), tmp_path)
+    environment = {
+        key: value for key, value in os.environ.items()
+        if key not in ("BALLOTBOT_DB", "DISCORD_TOKEN")
+    }
+
+    result = subprocess.run(
+        [sys.executable, "bot.py"], cwd=tmp_path, env=environment, capture_output=True, text=True,
+        timeout=60,
+    )
+
+    assert "Set DISCORD_TOKEN" in result.stderr
+    assert (tmp_path / "custom.db").exists()
+    assert not (tmp_path / "elections.json").exists()
+
+
+def test_settings_are_hidden_from_members_and_direct_messages():
+    payload = bot.settings.to_dict(bot.bot.tree)
+
+    assert payload["default_member_permissions"] == discord.Permissions(manage_guild=True).value
+    assert payload["dm_permission"] is False
+
+
+def test_markdown_in_names_is_shown_as_typed(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    monkeypatch.setattr(bot, "store", store)
+    name, shown = "||a|| *b*", r"\|\|a\|\| \*b\*"
+    election = _election(store, title="**T**", candidates=[name, "Beta"])
+    election.ballots["1"] = name
+
+    assert bot.describe_ballot(election, name) == f"Vote: **{shown}**"
+    results = bot.results_embed(election, bot.tally(election))
+    for embed in (bot.poll_embed(election), results):
+        assert embed.title.startswith(r"\*\*T\*\*")
+        assert name not in str([field.value for field in embed.fields])
+        assert any(shown in field.value for field in embed.fields)
+    assert bot.PickOneView(election).select.options[0].label == name
+
+
+@pytest.mark.parametrize("granted", [True, False])
+def test_creator_is_told_which_permissions_the_bot_lacks(tmp_path, monkeypatch, granted):
+    store = Store(str(tmp_path / "elections.json"))
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(99)
+    interaction.original_response = AsyncMock(return_value=SimpleNamespace(id=5))
+    interaction.app_permissions = discord.Permissions.all()
+    interaction.app_permissions.read_message_history = granted
+
+    asyncio.run(
+        bot.create.callback(
+            interaction, "Poll", SimpleNamespace(value="plurality"), candidates="A, B"
+        )
+    )
+
+    if granted:
+        interaction.followup.send.assert_not_awaited()
+    else:
+        warning = interaction.followup.send.await_args
+        assert "**Read Message History**" in warning.args[0]
+        assert "Send Messages" not in warning.args[0]
+        assert warning.kwargs["ephemeral"] is True

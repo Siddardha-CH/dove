@@ -235,6 +235,12 @@ _FR = {
     "Set `points` when you create the poll, for example `5,3,1`.": "Définissez `points` à la création du sondage, par exemple `5,3,1`.",
     "Set `max_grade` when you create the poll.": "Définissez `max_grade` à la création du sondage.",
     "**Test poll:** one person can vote several times.": "**Sondage de test :** une même personne peut voter plusieurs fois.",
+    "DOVE can't update this poll or post its results until it has these permissions in this channel: {permissions}.": "DOVE ne peut pas mettre à jour ce sondage ni publier ses résultats tant qu'il n'a pas ces permissions dans ce salon : {permissions}.",
+    "View Channel": "Voir le salon",
+    "Send Messages": "Envoyer des messages",
+    "Embed Links": "Intégrer des liens",
+    "Read Message History": "Voir les anciens messages",
+    "Send Messages in Threads": "Envoyer des messages dans les fils",
 }
 
 

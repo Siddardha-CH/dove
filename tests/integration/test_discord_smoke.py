@@ -56,6 +56,8 @@ class _SmokeInteraction:
         self.guild_id = guild_id
         self.user = SimpleNamespace(id=user_id, display_name=f"Test user {user_id}")
         self.permissions = SimpleNamespace(manage_guild=manage_guild)
+        self.app_permissions = discord.Permissions.all()
+        self.channel = channel
         self.response = _SmokeResponse(client, channel)
         self.followup_messages = []
         # Mock guild with get_member for proxy validation (bot.py uses interaction.guild.get_member)

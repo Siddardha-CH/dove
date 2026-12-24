@@ -257,7 +257,7 @@ def _resolve(token: str, candidates: list[str]) -> str:
     token = token.strip()
     if not token:
         raise BallotError("An option has no name.")
-    if token.isdigit():
+    if token.isdecimal():  # unlike isdigit(), refuses "²", which int() can't read
         i = int(token)
         if 1 <= i <= len(candidates):
             return candidates[i - 1]
@@ -552,7 +552,7 @@ def parse_candidate_name(name: str) -> str:
         raise BallotError("An option has no name.")
     if len(n) > 60:
         raise BallotError(f"“{n[:20]}…” is too long (max 60 characters).")
-    if n.isdigit():
+    if n.isdecimal():
         raise BallotError(f"“{n}”: option names can't be purely numeric "
                           "(numbers are used as shortcuts when voting).")
     bad = FORBIDDEN_CHARS & set(n)

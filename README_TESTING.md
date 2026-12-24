@@ -25,7 +25,7 @@ The integration test starts the bot against Discord, syncs its application comma
 
 The test creates a uniquely named temporary text channel and messages and deletes them in a `finally` cleanup block. The two-round smoke election submits ranked ballots that produce a different first-round favorite and runoff winner, then checks that both round tallies are published.
 
-1. Create a dedicated Discord application and bot in the Discord Developer Portal. Invite it only to a disposable test server with the `bot` and `applications.commands` scopes. Grant it **Manage Channels**, **Send Messages**, and **Embed Links** permissions.
+1. Create a dedicated Discord application and bot in the Discord Developer Portal. Invite it only to a disposable test server with the `bot` and `applications.commands` scopes. Grant it **Manage Channels**, **View Channel**, **Send Messages**, **Embed Links**, and **Read Message History** permissions.
 2. Set the bot token and test server ID locally:
 
    ```bash

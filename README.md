@@ -36,7 +36,7 @@ When a method needs an internal tie-break, it uses a random draw. DOVE draws a s
 ## Run from source
 
 1. Create a bot application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its token.
-2. Invite the bot with the `bot` and `applications.commands` scopes. Grant **Send Messages** and **Embed Links** permissions. Privileged intents are not required.
+2. Invite the bot with the `bot` and `applications.commands` scopes. Grant the **View Channel**, **Send Messages**, **Embed Links** and **Read Message History** permissions. To use polls in threads, also grant **Send Messages in Threads**. Privileged intents are not required.
 3. Install Python 3.13, then install dependencies and configure the token:
 
    ```bash
@@ -164,7 +164,7 @@ Lorsqu'une méthode doit départager des options en interne, elle utilise un tir
 ### Lancer depuis les sources
 
 1. Créez une application bot dans le [portail développeur Discord](https://discord.com/developers/applications) et copiez son jeton.
-2. Invitez le bot avec les portées `bot` et `applications.commands`. Accordez-lui les permissions **Envoyer des messages** et **Intégrer des liens**. Aucun intent privilégié n'est requis.
+2. Invitez le bot avec les portées `bot` et `applications.commands`. Accordez-lui les permissions **Voir le salon**, **Envoyer des messages**, **Intégrer des liens** et **Voir les anciens messages**. Pour les sondages dans des fils, accordez aussi **Envoyer des messages dans les fils**. Aucun intent privilégié n'est requis.
 3. Installez Python 3.13, puis les dépendances et configurez le jeton :
 
    ```bash
