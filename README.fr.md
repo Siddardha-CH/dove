@@ -17,14 +17,14 @@
 | Choisir une option | Pluralité |
 | Voter contre une option | Veto (anti-pluralité) |
 | Approuver autant d'options que voulu | Approbation |
-| Noter chaque option | Vote par note, jugement majoritaire |
-| Classer les options | **Positionnelles :** Borda, approbation k, barème personnalisé, Bucklin (instantanée), Bucklin (par tours)<br>**Élimination :** vote alternatif, deux tours, Coombs, Baldwin, Nanson, Kim-Roush<br>**Condorcet :** Condorcet, Copeland, Maximin, Schulze, paires classées, Black, Dodgson simplifiée |
+| Noter chaque option | Vote par notes, jugement majoritaire |
+| Classer les options | **Positionnelles :** Borda, k-approbation, barème personnalisé, Bucklin (instantanée), Bucklin (par tours)<br>**Élimination :** vote alternatif, deux tours, Coombs, Baldwin, Nanson, Kim-Roush<br>**Condorcet :** Condorcet, Copeland, Maximin, Schulze, Tideman (paires classées), Black, Dodgson simplifiée |
 
 `/election learn` explique chaque méthode dans Discord.
 
-**Syntaxe des classements.** `2 > 1 = 3` place l'option 2 en tête et les options 1 et 3 ex æquo. Les options s'écrivent par numéro ou par nom, et `~` indique aussi une égalité. Les options omises sont ex æquo à la dernière place. L'approbation k et le barème personnalisé exigent un classement complet, sans égalité.
+**Syntaxe des classements.** `2 > 1 = 3` place l'option 2 en tête et les options 1 et 3 ex æquo. Les options s'écrivent par numéro ou par nom, et `~` indique aussi une égalité. Les options omises sont ex æquo à la dernière place. La k-approbation et le barème personnalisé exigent un classement complet, sans égalité.
 
-**Égalités.** Si une méthode aboutit à plusieurs gagnants, ils sont annoncés ex æquo. Le vote alternatif, les deux tours, Coombs, Baldwin et les paires classées doivent parfois aussi départager des options pendant le dépouillement. Dans ce cas, DOVE tire une graine aléatoire à la clôture et favorise les options dans l'ordre croissant de `sha256(graine + "\0" + nom)`, encodé en UTF-8. La graine est enregistrée, donc le résultat ne change pas, et elle est publiée avec les bulletins, donc chacun peut la vérifier. Les résultats signalent lorsqu'un tel départage a décidé du gagnant.
+**Égalités.** Si une méthode aboutit à plusieurs gagnants, ils sont annoncés ex æquo. Le vote alternatif, les deux tours, Coombs, Baldwin et la méthode de Tideman doivent parfois aussi départager des options pendant le dépouillement. Dans ce cas, DOVE tire une graine aléatoire à la clôture et favorise les options dans l'ordre croissant de `sha256(graine + "\0" + nom)`, encodé en UTF-8. La graine est enregistrée, donc le résultat ne change pas, et elle est publiée avec les bulletins, donc chacun peut vérifier le départage. Les résultats signalent lorsqu'un tel départage a décidé du gagnant.
 
 **Ex æquo dans un bulletin.** Avec le vote alternatif et les deux tours, un bulletin qui place en tête plusieurs options encore en lice n'est pas compté tant qu'il en reste plus d'une. Avec Coombs et Kim-Roush, un bulletin qui place plusieurs options à la dernière place répartit son vote contre à parts égales entre elles.
 
@@ -36,7 +36,7 @@ Réglages facultatifs de `/election create` :
 
 | Réglage | Effet |
 |---|---|
-| `k`, `points`, `max_grade` | Paramètres de l'approbation k, du barème personnalisé et des méthodes par notes |
+| `k`, `points`, `max_grade` | Paramètres de la k-approbation, du barème personnalisé et des méthodes par notes |
 | `duration_minutes` | Clôture automatiquement le sondage, au plus 30 jours après l'ouverture du vote |
 | `reminder_minutes` | Publie un rappel ce nombre de minutes avant la clôture |
 | `start_at` | Ouvre le vote à une date ISO 8601 avec fuseau horaire, comme `2030-01-31T18:00+00:00` |
@@ -64,7 +64,7 @@ Les commandes marquées * sont réservées au créateur du sondage et aux membre
 - **Modification :** une fois le vote ouvert, seuls l'heure de clôture et le rappel peuvent changer.
 - **Résultats :** ils n'apparaissent qu'après la clôture. Pour les classements, `compare` montre ce qu'auraient donné les autres méthodes applicables.
 - **Publication :** `ballots` publie les bulletins dans le salon, et `export` envoie un fichier JSON contenant tout ce qu'il faut pour refaire le dépouillement. Les deux omettent les noms sauf avec `identified`, que le sondage doit autoriser par `public_ballots`.
-- **Procurations :** le mandataire dépose un bulletin distinct pour chaque personne qu'il représente. Par défaut, une personne peut détenir une procuration par sondage, et un votant qui révoque ou change la sienne ne peut plus en donner. `/settings proxies` modifie ces deux limites.
+- **Procurations :** le mandataire dépose un bulletin distinct pour chaque personne qu'il représente. Par défaut, une personne ne peut détenir qu'une seule procuration par sondage, et un votant qui révoque ou change la sienne ne peut plus en donner. `/settings proxies` modifie ces deux limites.
 
 ## Héberger le bot
 
@@ -128,7 +128,7 @@ Les sondages, identifiants des votants, bulletins, propositions et procurations 
 - **Sauvegardes :** la base utilise le mode WAL. Sauvegardez-la avec un outil compatible SQLite, ou arrêtez le bot et copiez le fichier avec ses fichiers `-wal` et `-shm`.
 - **Conservation :** les sondages terminés sont conservés, sauf si `/settings retention` fixe un nombre de jours ou si quelqu'un les supprime. Lorsqu'un serveur retire le bot, ses sondages sont supprimés après 30 jours, sauf si le bot y est réinvité.
 - **Données personnelles :** `/privacy export` vous envoie vos données. `/privacy erase` retire votre identité des sondages terminés sans changer leurs résultats.
-- **Anonymat :** la publication sans les noms omet les identifiants, mais le contexte peut permettre de deviner les choix. L'exploitant peut lire la base.
+- **Anonymat :** la publication sans les noms omet les identifiants des votants, mais le contexte peut permettre de deviner les choix. L'exploitant peut lire la base.
 
 [PRIVACY.md](PRIVACY.md) et [TERMS.md](TERMS.md) sont des modèles : complétez-les avant de proposer le bot à d'autres personnes.
 
@@ -148,7 +148,7 @@ make build   # construit l'image dove:local
 | `bot.py` | Commandes, vues et embeds Discord |
 | `i18n.py` | Messages en anglais et en français |
 
-Les dépendances sont figées avec leurs empreintes. Pour en modifier une, éditez le fichier `.in` correspondant puis lancez `make lock`, qui nécessite [uv](https://docs.astral.sh/uv/). Voir [README_TESTING.md](README_TESTING.md) pour les tests sur Discord et [ROADMAP.md](ROADMAP.md) pour la suite prévue (en anglais).
+Les dépendances sont figées avec leurs empreintes. Pour en modifier une, éditez le fichier `.in` correspondant puis lancez `make lock`, qui nécessite [uv](https://docs.astral.sh/uv/). Voir [README_TESTING.md](README_TESTING.md) pour les tests sur Discord et [ROADMAP.md](ROADMAP.md) pour la suite prévue (tous deux en anglais).
 
 ## Licence
 

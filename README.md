@@ -24,7 +24,7 @@ English | [Français](README.fr.md)
 
 **Ranking syntax.** `2 > 1 = 3` ranks option 2 first and ties options 1 and 3. Options can be written by number or by name, and `~` also marks a tie. Options left out are tied for last. k-Approval and custom points need every option ranked, without ties.
 
-**Ties.** If a method ends with several winners, they are announced as tied. Instant-Runoff, Two-round, Coombs, Baldwin and Ranked Pairs may also have to break ties during the count. For these, DOVE draws a random seed when the poll closes and favours options in ascending order of `sha256(seed + "\0" + name)`, encoded in UTF-8. The seed is saved, so the result is stable, and it is published with the ballots, so anyone can check it. The results say when such a tie-break decided the winner.
+**Ties.** If a method ends with several winners, they are announced as tied. Instant-Runoff, Two-round, Coombs, Baldwin and Ranked Pairs may also have to break ties during the count. For these, DOVE draws a random seed when the poll closes and favours options in ascending order of `sha256(seed + "\0" + name)`, encoded in UTF-8. The seed is saved, so the result is stable, and it is published with the ballots, so anyone can check the tie-break. The results say when such a tie-break decided the winner.
 
 **Tied ranks in a ballot.** In Instant-Runoff and Two-round, a ballot with several remaining options tied first is not counted until only one of them is left. In Coombs and Kim-Roush, a ballot with several options tied for last splits its vote against equally between them.
 
@@ -64,7 +64,7 @@ Commands marked with * are limited to the poll creator and members with **Manage
 - **Editing:** once voting is open, only the closing time and the reminder can change.
 - **Results:** they appear only after closing. For ranked ballots, `compare` shows what the other applicable methods would have given.
 - **Publishing:** `ballots` posts the ballots in the channel, and `export` sends a JSON file with everything needed to count them again. Both omit names unless `identified` is set, which the poll must allow through `public_ballots`.
-- **Proxies:** the holder casts a separate ballot for each person they represent. By default, a person can hold one proxy per poll, and a voter who revokes or changes theirs cannot give another. `/settings proxies` changes both limits.
+- **Proxies:** the holder casts a separate ballot for each person they represent. By default, a person can hold only one proxy per poll, and a voter who revokes or changes theirs cannot give another. `/settings proxies` changes both limits.
 
 ## Running the bot
 
