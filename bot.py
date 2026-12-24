@@ -1375,9 +1375,6 @@ class MyBallotButton(
             )
         user_id = str(interaction.user.id)
         data = effective_ballot_for(e, user_id)
-        # In dummy mode, data may be a list of ballots; show the last one
-        if e.dummy and isinstance(data, list):
-            data = data[-1] if data else None
         text = (
             (
                 _t(e.guild_id, "Your proxy's ballot: {ballot}", ballot=describe_ballot(e, data))

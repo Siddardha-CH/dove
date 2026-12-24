@@ -285,3 +285,14 @@ def test_open_polls_say_when_they_use_earlier_rules(tmp_path, monkeypatch):
     assert "Earlier rules" not in names
     assert "Earlier rules" in [field.name for field in bot.poll_embed(election).fields]
     assert bot.export_data(election, identified=False)["poll"]["rules_version"] == 0
+
+
+def test_my_ballot_shows_the_last_ranking_of_a_test_poll(tmp_path, monkeypatch):
+    _, election = _poll(tmp_path, monkeypatch, dummy=True)
+    election.ballots = {"99": [[["A"], ["B"]], [["C"], ["B"]]]}
+    interaction = _interaction()
+
+    asyncio.run(bot.MyBallotButton(election.id).callback(interaction))
+
+    text = interaction.response.send_message.await_args.args[0]
+    assert text == "**C** > **B** (left out: **A**, **D**)"
