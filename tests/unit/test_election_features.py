@@ -1701,3 +1701,30 @@ def test_starting_a_poll_cancels_an_outdated_refresh(tmp_path, monkeypatch):
 
     assert len(shown) == 1
     assert f"ballot:vote:{election.id}" in shown[0]
+
+
+def test_election_list_is_split_to_fit_discord_messages(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    store.next_id = 1000
+    for index in range(15):
+        _election(
+            store,
+            title=f"{index:02}" + "x" * 58,
+            rule_key="positional",
+            ballot_kind="ranking",
+            options={"points": [2, 1]},
+        )
+    store.guild_settings["1"] = {"language": "fr"}
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(99)
+
+    asyncio.run(bot.list_.callback(interaction))
+
+    calls = [
+        interaction.response.send_message.await_args,
+        *interaction.followup.send.await_args_list,
+    ]
+    assert len(calls) == 2
+    assert all(len(call.args[0]) <= 2000 and call.kwargs["ephemeral"] for call in calls)
+    text = "\n".join(call.args[0] for call in calls)
+    assert [f"#{number}" in text for number in range(1000, 1015)] == [True] * 15

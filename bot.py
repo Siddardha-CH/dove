@@ -212,6 +212,17 @@ def _round_lines(round_result: v.RoundResult, guild_id: int | None) -> list[str]
     return lines
 
 
+def _join_chunks(parts: list[str], limit: int, separator: str = "\n") -> list[str]:
+    """Join parts into as few strings as possible of at most `limit` characters each."""
+    chunks: list[str] = []
+    for part in parts:
+        if chunks and len(chunks[-1]) + len(separator) + len(part) <= limit:
+            chunks[-1] += separator + part
+        else:
+            chunks.append(part)
+    return chunks
+
+
 def _add_chunked_lines(
     embed: discord.Embed, name: str, lines: list[str], continuation: str, *, inline: bool = False
 ):
@@ -1983,22 +1994,7 @@ async def review_options(interaction: discord.Interaction, election_id: int):
             f"**#{item.id}** — {item.name} — {submitter}\n"
             f"{_t(e.guild_id, 'Status:')} {status_text}" + (f"\n{item.description}" if desc else "")
         )
-    chunks: list[str] = []
-    current = ""
-    for line in lines:
-        if current and len(current) + len(line) + 1 > 1800:
-            chunks.append(current)
-            current = ""
-        current = f"{current}\n{line}" if current else line
-    if current:
-        chunks.append(current)
-    await interaction.response.send_message(
-        chunks[0], ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-    )
-    for chunk in chunks[1:]:
-        await interaction.followup.send(
-            chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-        )
+    await _send_lines(interaction, lines)
 
 
 @election.command(
@@ -2087,18 +2083,7 @@ async def option_recap(interaction: discord.Interaction, election_id: int):
                 else ""
             )
         )
-    chunks: list[str] = []
-    current = ""
-    for line in lines:
-        if current and len(current) + len(line) + 1 > 1800:
-            chunks.append(current)
-            current = ""
-        current = f"{current}\n{line}" if current else line
-    if current:
-        chunks.append(current)
-    await interaction.response.send_message(chunks[0], ephemeral=True)
-    for chunk in chunks[1:]:
-        await interaction.followup.send(chunk, ephemeral=True)
+    await _send_lines(interaction, lines)
 
 
 @election.command(
@@ -2205,18 +2190,7 @@ async def candidates(interaction: discord.Interaction, election_id: int):
             ephemeral=True,
         )
     lines = [f"**{name}** — `{user_id}`" for name, user_id in submitters.items()]
-    chunks: list[str] = []
-    current = ""
-    for line in lines:
-        if current and len(current) + len(line) + 1 > 1800:
-            chunks.append(current)
-            current = ""
-        current = f"{current}\n{line}" if current else line
-    if current:
-        chunks.append(current)
-    await interaction.response.send_message(chunks[0], ephemeral=True)
-    for chunk in chunks[1:]:
-        await interaction.followup.send(chunk, ephemeral=True)
+    await _send_lines(interaction, lines)
 
 
 @election.command(name="start", description="Start an election / Lancer une élection")
@@ -2283,6 +2257,14 @@ async def start(interaction: discord.Interaction, election_id: int):
         _schedule_proxy_notices(interaction.client, e)
         await _refresh_poll_message(interaction.client, e)
     await interaction.followup.send(_t(e.guild_id, "Voting has started."), ephemeral=True)
+
+
+async def _send_lines(interaction: discord.Interaction, lines: list[str]):
+    """Reply privately with lines of text, split to fit Discord's 2,000-character limit."""
+    send = interaction.response.send_message
+    for chunk in _join_chunks(lines, 1800):
+        await send(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        send = interaction.followup.send
 
 
 async def _get(interaction: discord.Interaction, election_id: int | None = None) -> Election | None:
@@ -2453,24 +2435,8 @@ async def proxies(interaction: discord.Interaction, election_id: int):
         giver_label = f"<@{giver_id}>"
         target_label = f"<@{target_id}>"
         lines.append(f"{giver_label} → {target_label}")
-    chunks: list[str] = []
-    current = ""
-    for line in lines:
-        if current and len(current) + len(line) + 1 > 1800:
-            chunks.append(current)
-            current = ""
-        current = f"{current}\n{line}" if current else line
-    if current:
-        chunks.append(current)
-    await interaction.response.send_message(
-        _t(e.guild_id, "Proxy assignments for election #{id}:", id=e.id) + "\n" + chunks[0],
-        ephemeral=True,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    for chunk in chunks[1:]:
-        await interaction.followup.send(
-            chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-        )
+    header = _t(e.guild_id, "Proxy assignments for election #{id}:", id=e.id)
+    await _send_lines(interaction, [header, *lines])
 
 
 @election.command(
@@ -2496,7 +2462,7 @@ async def list_(interaction: discord.Interaction):
         f"{len(effective_ballots(e))} {_t(e.guild_id, 'Ballots').lower()}"
         for e in items
     ]
-    await interaction.response.send_message("\n".join(lines), ephemeral=True)
+    await _send_lines(interaction, lines)
 
 
 @election.command(
