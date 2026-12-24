@@ -179,7 +179,9 @@ async def main():
     options_election = B.store.get(submission_election_id)
     assert options_election.status == "submitting"
     not_started_view = creator.response.send_message.call_args.kwargs["view"]
-    assert [button.item.label for button in not_started_view.children] == ["Give my proxy"]
+    assert [button.item.label for button in not_started_view.children] == [
+        "Suggest an option", "Give my proxy"
+    ]
     assert options_election.options["pending_k"] == 2
     assert options_election.options["duration_minutes"] == 10
     assert "Suggest options with" in B.poll_embed(options_election).description
@@ -275,6 +277,9 @@ async def main():
     assert options_election.proposal_message_ids == original_proposal_message_ids
     i = fake_interaction(203)
     await B.suggest.callback(i, options_election.id, "Local arts fund", proposal_descriptions[2])
+    assert "already rejected" in last_text(i)
+    i = fake_interaction(99)
+    await B.suggest.callback(i, options_election.id, "Local arts fund", proposal_descriptions[2])
     i = fake_interaction(204)
     await B.suggest.callback(i, options_election.id, "Free transit", None)
     i = fake_interaction(99)
@@ -287,7 +292,7 @@ async def main():
     await B.candidates.callback(i, options_election.id)
     private_submitters = last_text(i)
     assert (
-        "201" in private_submitters and "202" in private_submitters and "203" in private_submitters
+        "201" in private_submitters and "202" in private_submitters and "`99`" in private_submitters
     )
 
     i = fake_interaction(205)

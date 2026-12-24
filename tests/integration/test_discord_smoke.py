@@ -139,29 +139,10 @@ async def _run_smoke(token, guild_id, database_path):
         assert "settings" in commands_by_name
         election_commands = {option.name for option in commands_by_name["election"].options}
         assert election_commands == {
-            "create",
-            "suggest",
-            "review_options",
-            "approve_option",
-            "reject_option",
-            "option_recap",
-            "option_info",
-            "describe_option",
-            "candidates",
-            "start",
-            "close",
-            "results",
-            "proxy",
-            "proxies",
-            "revoke_proxy",
-            "list",
-            "rules",
-            "learn",
-            "ballots",
+            command.name for command in ballot_bot.election.commands
         }
         assert {option.name for option in commands_by_name["settings"].options} == {
-            "language",
-            "proxies",
+            command.name for command in ballot_bot.settings.commands
         }
 
         local_election = ballot_bot.bot.tree.get_command("election")

@@ -4,7 +4,6 @@ import re
 
 
 _FR = {
-    "Suggest options with `/election suggest`. The poll creator or an admin approves them.": "Proposez des options avec `/election suggest`. Le créateur du sondage ou un admin les valide.",
     "No options yet.": "Aucune option pour l'instant.",
     "List the options, or turn on `open_submissions` to let members suggest them.": "Indiquez les options, ou activez `open_submissions` pour laisser les membres en proposer.",
     "Write the start time like `2026-12-25T18:00+00:00`.": "Écrivez l'heure de début sous la forme `2026-12-25T18:00+00:00`.",
@@ -241,6 +240,21 @@ _FR = {
     "Embed Links": "Intégrer des liens",
     "Read Message History": "Voir les anciens messages",
     "Send Messages in Threads": "Envoyer des messages dans les fils",
+    "Suggest options with the button below. The poll creator or an admin approves them.": "Proposez des options avec le bouton ci-dessous. Le créateur du sondage ou un admin les valide.",
+    "Suggest an option": "Proposer une option",
+    "Option": "Option",
+    "Description or link": "Description ou lien",
+    "That option was already rejected.": "Cette option a déjà été refusée.",
+    "You already have the maximum number of suggestions waiting for approval in this poll.": "Vous avez déjà le nombre maximal de propositions en attente de validation dans ce sondage.",
+    "Choose one: a suggestion, a member, or everything.": "Choisissez une seule chose : une proposition, un membre ou tout.",
+    "{count} suggestions rejected.": "{count} propositions refusées.",
+    "Poll cancelled.": "Sondage annulé.",
+    "Cancel the poll": "Annuler le sondage",
+    "Cancel **{title}**? Voting stops and no results are published. This can't be undone.": "Annuler **{title}** ? Le vote s'arrête et aucun résultat n'est publié. C'est irréversible.",
+    "Close or cancel this poll before deleting it.": "Clôturez ou annulez ce sondage avant de le supprimer.",
+    "Poll deleted.": "Sondage supprimé.",
+    "Delete the poll": "Supprimer le sondage",
+    "Delete **{title}** and all its ballots? Messages already posted stay in the channel. This can't be undone.": "Supprimer **{title}** et tous ses bulletins ? Les messages déjà publiés restent dans le salon. C'est irréversible.",
 }
 
 

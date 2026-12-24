@@ -191,6 +191,8 @@ class Election:
     pending_options: list[OptionSubmission] = field(default_factory=list)
     option_submissions: list[OptionSubmission] = field(default_factory=list)
     next_option_submission_id: int = 1
+    # Suggestions one member can have waiting for approval. None: no limit.
+    max_suggestions: int | None = None
     candidate_users: dict[str, str] = field(default_factory=dict)
     ballots: dict[str, object] = field(default_factory=dict)
     ballot_order: list[str] | None = None
@@ -496,6 +498,22 @@ class Store:
         self.elections[e.id] = e
         await self.save()
         return e
+
+    async def delete(self, *elections: Election):
+        """Erase polls and their ballots. Nothing is removed from memory if this fails."""
+        ids = [(e.id,) for e in elections]
+        async with self._lock:
+            await asyncio.to_thread(self._delete_rows, ids)
+            for (election_id,) in ids:
+                self.elections.pop(election_id, None)
+                self._metadata_cache.pop(election_id, None)
+
+    def _delete_rows(self, ids):
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA secure_delete = ON")
+            with connection:
+                connection.executemany("DELETE FROM ballots WHERE election_id = ?", ids)
+                connection.executemany("DELETE FROM elections WHERE id = ?", ids)
 
     def get(self, election_id: int, guild_id: int | None = None) -> Election | None:
         e = self.elections.get(election_id)

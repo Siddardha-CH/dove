@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 
 import voting as v
-from store import Election, Store
+from store import Election, OptionSubmission, Store
 
 
 def _parse_start_at(value: str | None) -> float | None:
@@ -65,6 +65,7 @@ async def create_election(
     dummy: bool = False,
     start_at: str | None = None,
     manual_start: bool = False,
+    max_suggestions: int | None = None,
 ) -> Election:
     spec = v.RULES[rule_key]
     scheduled_start = _parse_start_at(start_at)
@@ -119,6 +120,7 @@ async def create_election(
             else None
         ),
         starts_at=scheduled_start,
+        max_suggestions=max_suggestions,
     )
 
 
@@ -174,6 +176,54 @@ def undo_close(election: Election) -> None:
     election.status = "open"
     election.closed_at = None
     election.pending_results_page = None
+
+
+def cancel_election(election: Election) -> None:
+    """Abandon a poll that isn't closed. Its ballots are kept until it is deleted."""
+    if election.status == "cancelled":
+        raise v.BallotError("This poll was cancelled.")
+    if not election.is_open and not is_not_started(election):
+        raise v.BallotError("This poll is closed.")
+    election.status = "cancelled"
+    election.closed_at = time.time()
+    election.pending_options = []
+
+
+def suggest_option(
+    election: Election, user_id: str, option: str, description: str = "", *, is_manager: bool = False
+) -> OptionSubmission:
+    """Add a member's suggestion to those waiting for approval."""
+    if election.status not in ("submitting", "nominating"):
+        raise v.BallotError("This poll isn't taking suggestions.")
+    name = v.parse_candidate_name(option)
+    if any(name.lower() == taken.lower() for taken in election.candidates) or any(
+        name.lower() == item.name.lower() for item in election.pending_options
+    ):
+        raise v.BallotError("That option is already in the poll or waiting for approval.")
+    if len(election.pending_options) >= 100:
+        raise v.BallotError("This poll already has 100 suggestions waiting for approval.")
+    if not is_manager:
+        if any(
+            item.review_status == "rejected" and item.name.lower() == name.lower()
+            for item in election.option_submissions
+        ):
+            raise v.BallotError("That option was already rejected.")
+        waiting = sum(item.user_id == user_id for item in election.pending_options)
+        if election.max_suggestions is not None and waiting >= election.max_suggestions:
+            raise v.BallotError(
+                "You already have the maximum number of suggestions waiting for approval in this "
+                "poll."
+            )
+    submission = OptionSubmission(
+        id=election.next_option_submission_id,
+        name=name,
+        description=description.strip(),
+        user_id=user_id,
+    )
+    election.next_option_submission_id += 1
+    election.pending_options.append(submission)
+    election.option_submissions.append(submission)
+    return submission
 
 
 def _drop_proxy(election: Election, giver_id: str) -> str | None:

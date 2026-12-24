@@ -423,3 +423,21 @@ def test_proxies_above_the_limit_stay_and_can_be_revoked():
         services.give_proxy(poll, "102", "200")
     assert services.revoke_proxy(poll, "101") == "200"
     assert poll.procurations == {"100": "200"}
+
+
+def test_suggestions_are_limited_per_member_but_not_for_managers():
+    election = _poll(status="submitting", max_suggestions=2)
+    for name in ("One", "Two"):
+        services.suggest_option(election, "201", name)
+    with pytest.raises(voting.BallotError, match="maximum number of suggestions"):
+        services.suggest_option(election, "201", "Three")
+    services.suggest_option(election, "202", "Three")
+    services.suggest_option(election, "201", "Four", is_manager=True)
+
+    rejected = election.pending_options.pop(0)
+    rejected.review_status = "rejected"
+    with pytest.raises(voting.BallotError, match="already rejected"):
+        services.suggest_option(election, "203", "one")
+    assert services.suggest_option(election, "203", "one", is_manager=True).name == "one"
+    election.pending_options.pop(0)
+    services.suggest_option(election, "201", "Five")

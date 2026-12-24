@@ -1,6 +1,7 @@
 import asyncio
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1155,6 +1156,7 @@ def test_setup_hook_registers_option_review_dynamic_items(monkeypatch):
         bot.VoteButton,
         bot.MyBallotButton,
         bot.ProxyButton,
+        bot.SuggestButton,
         bot.CloseButton,
         bot.AcceptOptionButton,
         bot.RejectOptionButton,
@@ -1319,8 +1321,8 @@ def test_poll_footer_keeps_only_what_voters_need(
 @pytest.mark.parametrize(
     ("status", "buttons"),
     [
-        ("submitting", ["Give my proxy"]),
-        ("nominating", ["Give my proxy"]),
+        ("submitting", ["Suggest an option", "Give my proxy"]),
+        ("nominating", ["Suggest an option", "Give my proxy"]),
         ("draft", ["Give my proxy"]),
         ("scheduled", ["Give my proxy"]),
         ("open", ["Vote", "My ballot", "Give my proxy", "Close and count"]),
@@ -1636,7 +1638,8 @@ def test_option_actions_acknowledge_before_saving(tmp_path, monkeypatch, action)
 
     asyncio.run(run())
 
-    assert events[:2] == [("defer", {"ephemeral": True}), "save"]
+    assert events[0][0] == "defer" and events[0][1]["ephemeral"] is True
+    assert events[1] == "save"
     interaction.response.send_message.assert_not_awaited()
     interaction.followup.send.assert_awaited_once()
 
@@ -1924,3 +1927,122 @@ def test_creator_is_told_which_permissions_the_bot_lacks(tmp_path, monkeypatch, 
         assert "**Read Message History**" in warning.args[0]
         assert "Send Messages" not in warning.args[0]
         assert warning.kwargs["ephemeral"] is True
+
+
+def test_suggest_button_opens_a_form_that_records_the_suggestion(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting")
+    monkeypatch.setattr(bot, "store", store)
+    channel = MagicMock(send=AsyncMock(return_value=SimpleNamespace(id=700)))
+    click = _interaction(201, channel)
+    click.response.send_modal = AsyncMock()
+
+    asyncio.run(bot.SuggestButton(election.id).callback(click))
+    modal = click.response.send_modal.await_args.args[0]
+    modal.option._value, modal.description._value = "New option", "Details"
+    submit = _interaction(201, channel)
+    asyncio.run(modal.on_submit(submit))
+
+    assert [(item.name, item.description) for item in election.pending_options] == [
+        ("New option", "Details")
+    ]
+    assert "sent for approval" in submit.followup.send.await_args.args[0]
+    election.status = "open"
+    late = _interaction(201, channel)
+    asyncio.run(bot.SuggestButton(election.id).callback(late))
+    assert "isn't taking suggestions" in late.response.send_message.await_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "arguments, left",
+    [
+        ({"submission_id": 1}, ["B", "C"]),
+        ({"member": SimpleNamespace(id=201)}, ["C"]),
+        ({"everything": True}, []),
+        ({}, ["A", "B", "C"]),
+        ({"submission_id": 1, "everything": True}, ["A", "B", "C"]),
+    ],
+)
+def test_suggestions_can_be_rejected_in_bulk(tmp_path, monkeypatch, arguments, left):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="submitting", candidates=["Existing"])
+    monkeypatch.setattr(bot, "store", store)
+    for user_id, name in (("201", "A"), ("201", "B"), ("202", "C")):
+        services.suggest_option(election, user_id, name)
+
+    asyncio.run(bot.reject_option.callback(_interaction(99), election.id, **arguments))
+
+    assert [item.name for item in election.pending_options] == left
+
+
+def _confirm(command, election, user_id, channel=None):
+    interaction = _interaction(user_id, channel)
+    asyncio.run(command.callback(interaction, election.id))
+    reply = interaction.response.send_message.await_args
+    if "view" not in reply.kwargs:
+        return reply.args[0]
+    click = _interaction(user_id, channel)
+    asyncio.run(reply.kwargs["view"].children[0].callback(click))
+    return click.edit_original_response.await_args.kwargs["content"]
+
+
+@pytest.mark.parametrize("status", ["submitting", "draft", "scheduled", "open"])
+def test_cancel_stops_a_poll_without_publishing_results(tmp_path, monkeypatch, status):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    election = _election(
+        store, status=status, message_id=77, proposal_message_ids=[88], starts_at=1, closes_at=1
+    )
+    monkeypatch.setattr(bot, "store", store)
+    messages = {77: MagicMock(edit=AsyncMock()), 88: MagicMock(delete=AsyncMock())}
+    channel = MagicMock(fetch_message=AsyncMock(side_effect=messages.get), send=AsyncMock())
+
+    assert "Only the poll creator" in _confirm(bot.cancel, election, 300, channel)
+    assert election.status == status
+    assert _confirm(bot.cancel, election, 99, channel) == "Poll cancelled."
+
+    assert Store(path).get(election.id).status == "cancelled"
+    edit = messages[77].edit.await_args.kwargs
+    assert edit["view"] is None and "This poll was cancelled." in edit["embed"].description
+    messages[88].delete.assert_awaited_once()
+    asyncio.run(bot.BallotBot.auto_close.coro(_interaction(99, channel).client))
+    channel.send.assert_not_awaited()
+    assert "cancelled" in _confirm(bot.cancel, election, 99, channel)
+    assert "cancelled" in _confirm(bot.ballots, election, 99, channel)
+
+
+def test_delete_erases_a_finished_poll_from_the_database(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    election = _election(store)
+    other = _election(store)
+    election.ballots["1"] = other.ballots["1"] = "Alpha"
+    asyncio.run(store.save())
+    monkeypatch.setattr(bot, "store", store)
+
+    assert "Close or cancel" in _confirm(bot.delete, election, 99)
+    election.status = "closed"
+    assert "Only the poll creator" in _confirm(bot.delete, election, 300)
+    assert _confirm(bot.delete, election, 99) == "Poll deleted."
+
+    asyncio.run(store.save())
+    reopened = Store(path)
+    assert list(reopened.elections) == [other.id]
+    assert reopened.get(other.id).ballots == {"1": "Alpha"}
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT count(*) FROM ballots").fetchone() == (1,)
+
+
+def test_commands_fit_discord_limits():
+    def size(node):
+        return (
+            len(node.get("name", ""))
+            + len(node.get("description") or "")
+            + len(str(node.get("value", "")))
+            + sum(size(child) for key in ("options", "choices") for child in node.get(key) or [])
+        )
+
+    for group in (bot.election, bot.settings):
+        payload = group.to_dict(bot.bot.tree)
+        assert len(payload["options"]) <= 25
+        assert size(payload) <= 8000
