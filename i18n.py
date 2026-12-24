@@ -199,7 +199,6 @@ _FR = {
     "Only the poll creator or someone with **Manage Server** can see who gave a proxy.": "Seul le créateur du sondage ou une personne ayant la permission **Gérer le serveur** peut voir les procurations.",
     "Nobody gave a proxy in this poll.": "Personne n'a donné de procuration dans ce sondage.",
     "Proxies in poll #{id}:": "Procurations du sondage n°{id} :",
-    "There are no polls on this server.": "Il n'y a aucun sondage sur ce serveur.",
     "Suggestion #{id}": "Proposition n°{id}",
     "Poll #{id}": "Sondage n°{id}",
     "Suggested by": "Proposée par",
@@ -235,6 +234,7 @@ _FR = {
     "Set `k` when you create the poll.": "Définissez `k` à la création du sondage.",
     "Set `points` when you create the poll, for example `5,3,1`.": "Définissez `points` à la création du sondage, par exemple `5,3,1`.",
     "Set `max_grade` when you create the poll.": "Définissez `max_grade` à la création du sondage.",
+    "**Test poll:** one person can vote several times.": "**Sondage de test :** une même personne peut voter plusieurs fois.",
 }
 
 

@@ -106,6 +106,12 @@ def _instructions(e: Election) -> str:
     )
 
 
+def _test_poll_notice(e: Election) -> str:
+    if not e.dummy:
+        return ""
+    return _t(e.guild_id, "**Test poll:** one person can vote several times.") + "\n\n"
+
+
 def poll_embed(e: Election) -> discord.Embed:
     spec = v.RULES[e.rule_key]
     color = (
@@ -115,7 +121,9 @@ def poll_embed(e: Election) -> discord.Embed:
         if e.is_open
         else GREY
     )
-    em = discord.Embed(title=e.title, color=color, description=_instructions(e))
+    em = discord.Embed(
+        title=e.title, color=color, description=_test_poll_notice(e) + _instructions(e)
+    )
     candidate_fields: list[list[str]] = []
     current_field: list[str] = []
     for i, candidate in enumerate(e.candidates, 1):
@@ -368,7 +376,9 @@ def results_embed(e: Election, outcome: v.Outcome) -> discord.Embed:
             )
         )
     em = discord.Embed(
-        title=f"{e.title}: {_t(e.guild_id, 'Results')}", description=head, color=GOLD
+        title=f"{e.title}: {_t(e.guild_id, 'Results')}",
+        description=_test_poll_notice(e) + head,
+        color=GOLD,
     )
     _add_chunked_lines(
         em,
@@ -2243,22 +2253,61 @@ async def _send_lines(interaction: discord.Interaction, lines: list[str]):
         send = interaction.followup.send
 
 
-async def _get(interaction: discord.Interaction, election_id: int | None = None) -> Election | None:
-    if election_id is None:
-        # Return the most recent election on this guild, or None
-        guild_elections = store.in_guild(interaction.guild_id)
-        if not guild_elections:
-            await interaction.response.send_message(
-                _t(interaction.guild_id, "There are no polls on this server."), ephemeral=True
-            )
-            return None
-        return guild_elections[0]
+def _can_see_channel(interaction: discord.Interaction, channel) -> bool | None:
+    """Tell whether the caller can see a poll's channel. None: only Discord can tell."""
+    if channel is None:
+        return None
+    try:
+        permissions = channel.permissions_for(interaction.user)
+    except discord.ClientException:  # a thread whose parent channel isn't cached
+        return None
+    if not permissions.view_channel:
+        return False
+    if isinstance(channel, discord.Thread) and channel.is_private():
+        if permissions.manage_threads:
+            return True
+        return any(member.id == interaction.user.id for member in channel.members) or None
+    return True
+
+
+def _known_to_see(interaction: discord.Interaction, e: Election) -> bool | None:
+    """Tell whether the caller can see a poll, without asking Discord. None: unknown."""
+    if interaction.channel_id == e.channel_id:
+        return True
+    return _can_see_channel(interaction, interaction.guild.get_channel_or_thread(e.channel_id))
+
+
+async def _can_see(interaction: discord.Interaction, e: Election) -> bool:
+    known = _known_to_see(interaction, e)
+    if known is not None:
+        return known
+    try:
+        channel = interaction.guild.get_channel_or_thread(
+            e.channel_id
+        ) or await interaction.guild.fetch_channel(e.channel_id)
+        known = _can_see_channel(interaction, channel)
+        if known is None:
+            await channel.fetch_member(interaction.user.id)  # NotFound if not in the thread
+            known = True
+        return known
+    except (discord.NotFound, discord.Forbidden) as exc:
+        # The channel was deleted or is closed to the bot: its poll can still be managed.
+        # Any other NotFound means that the caller isn't in the thread.
+        channel_is_gone = isinstance(exc, discord.Forbidden) or exc.code == 10003
+        return channel_is_gone and can_manage(interaction, e)
+    except DISCORD_ERRORS as exc:
+        log.warning("Couldn't check who can see election %s: %s", e.id, exc)
+        return False
+
+
+async def _get(interaction: discord.Interaction, election_id: int) -> Election | None:
     e = store.get(election_id, interaction.guild_id)
-    if not e:
+    if not e or not await _can_see(interaction, e):
         await interaction.response.send_message(
             _t(interaction.guild_id, "There is no poll #{id} on this server.", id=election_id),
             ephemeral=True,
         )
+        return None
     return e
 
 
@@ -2422,7 +2471,7 @@ async def proxies(interaction: discord.Interaction, election_id: int):
     name="list", description="List this server's recent polls / Lister les sondages récents"
 )
 async def list_(interaction: discord.Interaction):
-    items = store.in_guild(interaction.guild_id)[:15]
+    items = [e for e in store.in_guild(interaction.guild_id) if _known_to_see(interaction, e)][:15]
     if not items:
         return await interaction.response.send_message(
             _t(interaction.guild_id, "No polls yet. Create one with `/election create`."), ephemeral=True

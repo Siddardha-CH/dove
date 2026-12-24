@@ -1754,3 +1754,103 @@ def test_election_list_is_split_to_fit_discord_messages(tmp_path, monkeypatch):
     assert all(len(call.args[0]) <= 2000 and call.kwargs["ephemeral"] for call in calls)
     text = "\n".join(call.args[0] for call in calls)
     assert [f"#{number}" in text for number in range(1000, 1015)] == [True] * 15
+
+
+def _channel_error(code):
+    return discord.NotFound(
+        MagicMock(status=404, reason="Not Found"), {"code": code, "message": "Unknown"}
+    )
+
+
+def _thread(*, manage=False, members=(), fetched=False):
+    thread = MagicMock(spec=discord.Thread)
+    thread.is_private.return_value = True
+    thread.owner_id = 1
+    thread.members = [SimpleNamespace(id=user_id) for user_id in members]
+    thread.permissions_for.return_value = SimpleNamespace(view_channel=True, manage_threads=manage)
+    thread.fetch_member = AsyncMock(side_effect=None if fetched else _channel_error(10007))
+    return thread
+
+
+def _text_channel(visible):
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.permissions_for.return_value = SimpleNamespace(view_channel=visible)
+    return channel
+
+
+@pytest.mark.parametrize(
+    "channel, visible",
+    [
+        (_text_channel(True), True),
+        (_text_channel(False), False),
+        (_thread(), False),
+        (_thread(manage=True), True),
+        (_thread(members=[300]), True),
+        (_thread(fetched=True), True),
+    ],
+)
+def test_commands_hide_polls_whose_channel_the_caller_cannot_see(
+    tmp_path, monkeypatch, channel, visible
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="closed", channel_id=20)
+    election.ballots["1"] = "Alpha"
+    monkeypatch.setattr(bot, "store", store)
+
+    for command, arguments in (
+        (bot.results, ()),
+        (bot.option_info, (1,)),
+        (bot.option_recap, ()),
+        (bot.review_options, ()),
+        (bot.proxy, (_member(200),)),
+    ):
+        interaction = _interaction(300)
+        interaction.guild.get_channel_or_thread.return_value = channel
+        asyncio.run(command.callback(interaction, election.id, *arguments))
+        replies = interaction.response.send_message.await_args_list
+        hidden = "There is no poll #1" in str(replies)
+        assert hidden != visible, command.name
+        if hidden:
+            assert len(replies) == 1 and not interaction.followup.send.await_args_list
+
+
+def test_election_list_leaves_out_hidden_polls(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    for channel_id, title in ((20, "Public"), (30, "Secret"), (10, "Here"), (40, "Private thread")):
+        _election(store, channel_id=channel_id, title=title)
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(300)
+    interaction.guild.get_channel_or_thread = {
+        20: _text_channel(True), 30: _text_channel(False), 40: _thread()
+    }.get
+
+    asyncio.run(bot.list_.callback(interaction))
+
+    text = interaction.response.send_message.await_args.args[0]
+    assert "Public" in text and "Here" in text
+    assert "Secret" not in text and "Private thread" not in text
+
+
+@pytest.mark.parametrize("user_id, visible", [(99, True), (300, False)])
+def test_poll_in_a_deleted_channel_is_kept_for_its_creator(
+    tmp_path, monkeypatch, user_id, visible
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="closed", channel_id=20)
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(user_id)
+    interaction.guild.get_channel_or_thread.return_value = None
+    interaction.guild.fetch_channel = AsyncMock(side_effect=_channel_error(10003))
+
+    assert (asyncio.run(bot._get(interaction, election.id)) is not None) == visible
+
+
+@pytest.mark.parametrize("dummy", [True, False])
+def test_test_polls_are_labelled_on_the_poll_and_its_results(tmp_path, monkeypatch, dummy):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, dummy=dummy)
+    election.ballots["1"] = ["Alpha", "Alpha"] if dummy else "Alpha"
+    monkeypatch.setattr(bot, "store", store)
+
+    for embed in (bot.poll_embed(election), bot.results_embed(election, bot.tally(election))):
+        assert ("Test poll" in embed.description) == dummy

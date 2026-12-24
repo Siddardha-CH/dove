@@ -111,6 +111,7 @@ def test_each_close_route_publishes_results_once(tmp_path, monkeypatch, route):
         interaction = SimpleNamespace(
             client=client,
             guild_id=1,
+            channel_id=10,
             user=SimpleNamespace(id=99),
             permissions=SimpleNamespace(manage_guild=False),
             response=SimpleNamespace(defer=AsyncMock()),
@@ -121,6 +122,7 @@ def test_each_close_route_publishes_results_once(tmp_path, monkeypatch, route):
         interaction = SimpleNamespace(
             client=client,
             guild_id=1,
+            channel_id=10,
             user=SimpleNamespace(id=99),
             permissions=SimpleNamespace(manage_guild=False),
             response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),

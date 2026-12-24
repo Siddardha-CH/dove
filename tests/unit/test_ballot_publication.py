@@ -29,6 +29,7 @@ def _election(store, ballots):
 def _interaction():
     return SimpleNamespace(
         guild_id=1,
+        channel_id=2,
         user=SimpleNamespace(id=3),
         permissions=SimpleNamespace(manage_guild=False),
         response=SimpleNamespace(send_message=AsyncMock()),
