@@ -256,6 +256,15 @@ def _add_chunked_lines(
     add_chunk()
 
 
+def _bar(share: float) -> str:
+    """Draw a share from 0 to 1 as 10 blocks, exact to an eighth of a block."""
+    eighths = round(80 * share)
+    if share > 0:
+        eighths = max(1, eighths)
+    full, rest = divmod(eighths, 8)
+    return ("█" * full + " ▏▎▍▌▋▊▉"[rest].strip()).ljust(10, "░")
+
+
 def _result_chart(e: Election) -> tuple[str, list[str]]:
     ballots = _flatten_ballots(e)
     counts = dict.fromkeys(e.candidates, 0.0)
@@ -323,43 +332,9 @@ def _result_chart(e: Election) -> tuple[str, list[str]]:
     ordered = sorted(
         e.candidates, key=lambda candidate: -counts[candidate] if reverse else counts[candidate]
     )
-    # Improved bar chart: 10-segment bar with gradient Unicode block characters.
-    # Characters from least to most filled: ▏, ▎, ▍, ▌, ▋, ▊, █.
-    # "█" is used for fully-filled positions, ensuring backward compatibility
-    # (the test checks assert "█" in chart_fields[0].value).
     lines = []
     for candidate in ordered:
-        value = counts[candidate]
-        filled_10ths = round(10 * value / scale) if scale > 0 else 0
-        if filled_10ths == 0:
-            bar = "░" * 10
-        elif filled_10ths >= 10:
-            bar = "█" * 10
-        else:
-            # Build a 10-segment bar with gradient characters.
-            # Each segment i (0-indexed) is filled if (i+1) <= filled_10ths.
-            # The character reflects the fill level: ▏(lowest) to █(highest).
-            bar_parts = []
-            for i in range(10):
-                if (i + 1) <= filled_10ths:
-                    # Use gradient based on position: earlier positions are less filled.
-                    # We map the "depth" of this position to a character index.
-                    # Position i out of filled_10ths total → character at index:
-                    # 0=▏, 1=▎, 2=▍, 3=▌, 4=▋, 5=▊, 6=█
-                    # Deeper positions (higher i) get denser characters.
-                    char_depth = i  # 0-indexed depth within the filled portion
-                    max_depth = filled_10ths - 1  # last filled position's depth
-                    if max_depth <= 0:
-                        chosen = "█"
-                    else:
-                        # Scale char_depth 0..max_depth → char index 0..6
-                        char_idx = min(6, int((char_depth / max_depth) * 6))
-                        chars = ["▏", "▎", "▍", "▌", "▋", "▊", "█"]
-                        chosen = chars[char_idx]
-                    bar_parts.append(chosen)
-                else:
-                    bar_parts.append("░")
-            bar = "".join(bar_parts)
+        bar = _bar(counts[candidate] / scale if scale > 0 else 0)
         lines.append(f"{candidate}  {bar}  {values[candidate]}")
     return label, lines
 

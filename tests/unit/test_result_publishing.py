@@ -418,3 +418,18 @@ def test_round_results_share_the_position_of_tied_options():
         "`1.` **B** *(tied)* — 2 votes",
         "`3.` **C** — 1 vote",
     ]
+
+
+@pytest.mark.parametrize(
+    "share, bar",
+    [
+        (0, "░░░░░░░░░░"),
+        (0.001, "▏░░░░░░░░░"),
+        (2 / 10, "██░░░░░░░░"),
+        (0.75, "███████▌░░"),
+        (0.999, "██████████"),
+        (1, "██████████"),
+    ],
+)
+def test_result_bar_length_matches_the_value(share, bar):
+    assert bot._bar(share) == bar
