@@ -214,6 +214,10 @@ class Election:
     proxy_revocations: dict[str, int] = field(default_factory=dict)
     # Voters whose proxy each member declined, and who can't give it to them again.
     proxy_declines: dict[str, list[str]] = field(default_factory=dict)
+    # Post a reminder this long before the poll closes. None: no reminder.
+    reminder_minutes: int | None = None
+    # The closing time the last reminder was about, so that a new one gets its own.
+    reminded_for: float | None = None
     # Only members with this role can vote. None: everyone.
     eligible_role_id: int | None = None
     proxy_ballots: _TrackedProxyBallots = field(

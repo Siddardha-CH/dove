@@ -263,6 +263,10 @@ _FR = {
     "Decline this proxy": "Refuser cette procuration",
     "{giver} can give you their proxy again in this poll.": "{giver} peut de nouveau vous donner sa procuration dans ce sondage.",
     "Who can vote": "Qui peut voter",
+    "The reminder must come after voting opens and before it closes.": "Le rappel doit arriver après l'ouverture du vote et avant sa clôture.",
+    "Once voting is open, only the closing time and reminder can change.": "Une fois le vote ouvert, seuls l'heure de clôture et le rappel peuvent changer.",
+    "Poll updated.": "Sondage modifié.",
+    "Voting in **{title}** closes {time}.": "Le vote pour **{title}** se termine {time}.",
 }
 
 

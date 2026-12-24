@@ -441,3 +441,42 @@ def test_suggestions_are_limited_per_member_but_not_for_managers():
     assert services.suggest_option(election, "203", "one", is_manager=True).name == "one"
     election.pending_options.pop(0)
     services.suggest_option(election, "201", "Five")
+
+
+def test_editing_a_poll_before_and_after_voting_opens(monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(services.time, "time", lambda: now)
+    draft = _poll(status="draft", options={"duration_minutes": 60})
+    services.edit_election(draft, title="New", duration_minutes=90, reminder_minutes=30)
+    services.edit_election(draft, start_at="2099-01-01T00:00+00:00")
+    assert (draft.title, draft.status, draft.reminder_minutes) == ("New", "scheduled", 30)
+    services.start_election(draft, now=now)
+    assert draft.closes_at == now + 90 * 60
+
+    services.edit_election(draft, duration_minutes=45)
+    assert draft.closes_at == now + 45 * 60
+    for change in ({"title": "Late"}, {"start_at": "2099-01-01T00:00+00:00"}):
+        with pytest.raises(voting.BallotError, match="Once voting is open"):
+            services.edit_election(draft, **change)
+    with pytest.raises(voting.BallotError, match="reminder must come"):
+        services.edit_election(draft, duration_minutes=20)
+    assert draft.closes_at == now + 45 * 60
+    services.edit_election(draft, duration_minutes=0)
+    assert (draft.closes_at, draft.reminder_minutes) == (None, None)
+
+    draft.status = "closed"
+    with pytest.raises(voting.BallotError, match="closed"):
+        services.edit_election(draft, duration_minutes=5)
+    with pytest.raises(voting.BallotError, match="collects options"):
+        services.edit_election(_poll(status="submitting"), start_at="2099-01-01T00:00+00:00")
+
+
+def test_reminder_is_due_once_per_closing_time():
+    poll = _poll(closes_at=6000.0, reminder_minutes=10)
+    assert not services.reminder_is_due(poll, 5399)
+    assert services.reminder_is_due(poll, 5400)
+    assert not services.reminder_is_due(poll, 6000)
+    poll.reminded_for = 6000.0
+    assert not services.reminder_is_due(poll, 5500)
+    poll.closes_at = 9000.0
+    assert services.reminder_is_due(poll, 8500)

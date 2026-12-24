@@ -47,6 +47,11 @@ def build_rule_options(
     return options
 
 
+def _check_reminder(reminder_minutes: int | None, duration_minutes: float | None) -> None:
+    if reminder_minutes and (not duration_minutes or reminder_minutes >= duration_minutes):
+        raise v.BallotError("The reminder must come after voting opens and before it closes.")
+
+
 async def create_election(
     election_store: Store,
     *,
@@ -67,7 +72,9 @@ async def create_election(
     manual_start: bool = False,
     max_suggestions: int | None = None,
     eligible_role_id: int | None = None,
+    reminder_minutes: int | None = None,
 ) -> Election:
+    _check_reminder(reminder_minutes, duration_minutes)
     spec = v.RULES[rule_key]
     scheduled_start = _parse_start_at(start_at)
     if open_submissions and (scheduled_start is not None or manual_start):
@@ -123,6 +130,7 @@ async def create_election(
         starts_at=scheduled_start,
         max_suggestions=max_suggestions,
         eligible_role_id=eligible_role_id,
+        reminder_minutes=reminder_minutes,
     )
 
 
@@ -178,6 +186,66 @@ def undo_close(election: Election) -> None:
     election.status = "open"
     election.closed_at = None
     election.pending_results_page = None
+
+
+def edit_election(
+    election: Election,
+    *,
+    title: str | None = None,
+    duration_minutes: int | None = None,
+    start_at: str | None = None,
+    reminder_minutes: int | None = None,
+) -> None:
+    """Change a poll. A duration or reminder of 0 removes it.
+
+    Once voting is open, the title is fixed and the duration counts from now.
+    """
+    if not election.is_open and not is_not_started(election):
+        raise v.BallotError(
+            "This poll was cancelled." if election.status == "cancelled" else "This poll is closed."
+        )
+    if election.is_open and (title is not None or start_at is not None):
+        raise v.BallotError("Once voting is open, only the closing time and reminder can change.")
+    if start_at is not None and election.status in ("submitting", "nominating"):
+        raise v.BallotError(
+            "A poll that collects options can't have a start time or a manual start. Start it "
+            "with `/election start`."
+        )
+    starts_at = _parse_start_at(start_at)
+    reminder = election.reminder_minutes if reminder_minutes is None else reminder_minutes or None
+    now = time.time()
+    if not election.is_open:
+        duration = election.options.get("duration_minutes")
+    else:
+        duration = (election.closes_at - now) / 60 if election.closes_at else None
+    if duration_minutes is not None:
+        duration = duration_minutes or None
+        if duration is None and reminder_minutes is None:
+            reminder = None  # nothing left to remind of
+    if reminder_minutes is not None or duration_minutes is not None:
+        _check_reminder(reminder, duration)
+
+    if title is not None:
+        election.title = title
+    if starts_at is not None:
+        election.starts_at = starts_at
+        election.status = "scheduled"
+    election.reminder_minutes = reminder
+    if duration_minutes is not None:
+        if election.is_open:
+            election.closes_at = now + duration * 60 if duration else None
+        else:
+            election.options["duration_minutes"] = duration
+
+
+def reminder_is_due(election: Election, now: float) -> bool:
+    return bool(
+        election.is_open
+        and election.closes_at
+        and election.reminder_minutes
+        and election.reminded_for != election.closes_at
+        and election.closes_at - election.reminder_minutes * 60 <= now < election.closes_at
+    )
 
 
 def cancel_election(election: Election) -> None:

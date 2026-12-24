@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 import sqlite3
@@ -2122,3 +2123,94 @@ def test_only_members_with_the_eligible_role_can_vote_or_give_a_proxy(tmp_path, 
     assert [option.value for option in choices] == ["102"]
     asyncio.run(bot._save_ballot(holder, election, "Beta", "102"))
     assert dict(bot.effective_ballots(election)) == {"101": "Alpha", "102": "Beta"}
+
+
+def test_poll_numbers_are_suggested_only_when_usable_and_visible(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    monkeypatch.setattr(bot, "store", store)
+    _election(store, title="Lunch")
+    _election(store, title="Dinner", status="closed")
+    _election(store, title="Secret", channel_id=30)
+    _election(store, title="Other creator", creator_id=1)
+    _election(store, title="Elsewhere", guild_id=2)
+
+    def suggested(command, current="", parameter="election_id", **typed):
+        interaction = _interaction(99)
+        interaction.guild.get_channel_or_thread.return_value = _text_channel(False)
+        interaction.namespace = SimpleNamespace(**typed)
+        choices = asyncio.run(command._params[parameter].autocomplete(interaction, current))
+        return [(choice.name, choice.value) for choice in choices]
+
+    assert suggested(bot.close) == [("#1 Lunch", 1)]
+    assert suggested(bot.results) == [("#2 Dinner", 2)]
+    assert suggested(bot.proxy) == [("#4 Other creator", 4), ("#1 Lunch", 1)]
+    assert suggested(bot.option_info, "din") == [("#2 Dinner", 2)]
+    assert suggested(bot.option_info, "", "option_number", election_id=1) == [
+        ("1. Alpha", 1), ("2. Beta", 2),
+    ]
+    assert suggested(bot.option_info, "", "option_number", election_id=3) == []
+    assert suggested(bot.option_info, "", "option_number", election_id="lu") == []
+
+
+def test_edit_updates_the_poll_and_reminder_is_posted_once(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    election = _election(store, message_id=77)
+    monkeypatch.setattr(bot, "store", store)
+    message = MagicMock(edit=AsyncMock())
+    channel = MagicMock(fetch_message=AsyncMock(return_value=message), send=AsyncMock())
+
+    stranger = _interaction(300, channel)
+    asyncio.run(bot.edit.callback(stranger, election.id, duration_minutes=10))
+    assert election.closes_at is None
+    creator = _interaction(99, channel)
+    asyncio.run(
+        bot.edit.callback(creator, election.id, duration_minutes=60, reminder_minutes=10)
+    )
+    assert creator.followup.send.await_args.args[0] == "Poll updated."
+    assert "Closes" in [field.name for field in message.edit.await_args.kwargs["embed"].fields]
+
+    for now in (0, 51 * 60, 52 * 60):
+        monkeypatch.setattr(bot.time, "time", lambda now=now: election.closes_at - 3600 + now)
+        asyncio.run(bot.BallotBot.auto_close.coro(creator.client))
+    channel.send.assert_awaited_once()
+    text = channel.send.await_args.args[0]
+    assert "closes <t:" in text and "/1/10/77" in text
+    assert "Alpha" not in text and "Ballots" not in text
+    assert Store(path).get(election.id).reminded_for == election.closes_at
+
+
+@pytest.mark.parametrize("identified", [True, False])
+def test_export_allows_a_recount_and_follows_the_publication_rules(
+    tmp_path, monkeypatch, identified
+):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(
+        store, rule_key="irv", ballot_kind="ranking", status="closed", public_ballots=identified,
+        candidates=["A", "B", "C"], tie_break_seed="4821",
+    )
+    election.ballots = {"100001": [["A"], ["B"], ["C"]], "100002": [["B"], ["A"], ["C"]]}
+    monkeypatch.setattr(bot, "store", store)
+
+    stranger = _interaction(300)
+    asyncio.run(bot.export.callback(stranger, election.id))
+    assert "Only the poll creator" in stranger.response.send_message.await_args.args[0]
+    if not identified:
+        refused = _interaction(99)
+        asyncio.run(bot.export.callback(refused, election.id, identified=True))
+        assert "names" in refused.response.send_message.await_args.args[0]
+
+    creator = _interaction(99)
+    asyncio.run(bot.export.callback(creator, election.id, identified=identified))
+    reply = creator.followup.send.await_args.kwargs
+    assert reply["ephemeral"] is True
+    content = reply["file"].fp.read().decode()
+    data = json.loads(content)
+
+    assert ("100001" in content) == identified
+    recount = bot.v.evaluate(
+        data["poll"]["method"], data["poll"]["ballot"],
+        [item["ballot"] for item in data["ballots"]], data["poll"]["options"],
+        data["poll"]["settings"], seed=data["poll"]["tie_break_seed"],
+    )
+    assert recount.winners == data["results"]["winners"] == bot.tally(election).winners
