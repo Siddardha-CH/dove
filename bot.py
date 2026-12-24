@@ -203,12 +203,12 @@ def _rank_lines(outcome: v.Outcome, guild_id: int | None) -> str:
 def _round_lines(round_result: v.RoundResult, guild_id: int | None) -> list[str]:
     lines, pos = [], 1
     for level in round_result.order:
+        tie = _t(guild_id, " *(tied)*") if len(level) > 1 else ""
         for candidate in level:
-            lines.append(
-                f"`{pos}.` **{candidate}** — "
-                f"{round_result.scores[candidate]} {_t(guild_id, 'votes')}"
-            )
-            pos += 1
+            score = round_result.scores[candidate]
+            unit = _t(guild_id, "vote" if score == "1" else "votes")
+            lines.append(f"`{pos}.` **{candidate}**{tie} — {score} {unit}")
+        pos += len(level)
     return lines
 
 

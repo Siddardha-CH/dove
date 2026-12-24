@@ -122,6 +122,7 @@ _FR = {
     "Round 1 — first-choice plurality": "Tour 1 — pluralité des premiers choix",
     "Round 2 — runoff between the top two": "Tour 2 — duel entre les deux options finalistes",
     "Round results (continued)": "Résultats des tours (suite)",
+    "vote": "voix",
     "votes": "voix",
     "Results visualization (continued)": "Visualisation des résultats (suite)",
     "Votes ({count} ballots)": "Votes ({count} bulletins)",

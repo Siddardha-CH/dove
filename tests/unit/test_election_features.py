@@ -456,7 +456,9 @@ def test_two_round_results_embed_shows_both_tallies(tmp_path, monkeypatch):
     embed = bot.results_embed(election, bot.tally(election))
     round_fields = {field.name: field.value for field in embed.fields}
 
-    assert round_fields["Round 1 — first-choice plurality"].endswith("`3.` **Gamma** — 2 votes")
+    assert round_fields["Round 1 — first-choice plurality"].endswith(
+        "`2.` **Beta** *(tied)* — 2 votes\n`2.` **Gamma** *(tied)* — 2 votes"
+    )
     assert round_fields["Round 2 — runoff between the top two"].startswith(
         "`1.` **Beta** — 4 votes"
     )

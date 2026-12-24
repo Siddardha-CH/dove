@@ -406,3 +406,15 @@ def test_comparison_fits_discord_limits_when_many_options_tie(
     assert all(name in tie for name in names)
     text = "\n".join(field.value for field in fields)
     assert all(voting.RULES[key].label in text for key in voting.COMPARABLE_ON_RANKINGS)
+
+
+def test_round_results_share_the_position_of_tied_options():
+    round_result = voting.RoundResult(
+        "runoff", [["A", "B"], ["C"]], {"A": "2", "B": "2", "C": "1"}
+    )
+
+    assert bot._round_lines(round_result, None) == [
+        "`1.` **A** *(tied)* — 2 votes",
+        "`1.` **B** *(tied)* — 2 votes",
+        "`3.` **C** — 1 vote",
+    ]
