@@ -257,8 +257,6 @@ async def main():
     await B.start.callback(i, options_election.id)
     assert options_election.status == "submitting"
     assert "Approve or reject every suggestion" in last_text(i)
-    i.response.defer.assert_not_awaited()
-    i.followup.send.assert_not_awaited()
     i = fake_interaction(203)
     await B.suggest.callback(i, options_election.id, "Local arts fund", proposal_descriptions[2])
     i = fake_interaction(99)
@@ -271,8 +269,7 @@ async def main():
     i = fake_interaction(99)
     original_proposal_message_ids = options_election.proposal_message_ids.copy()
     await B.start.callback(i, options_election.id)
-    assert "must be smaller" in last_text(i)
-    i.response.defer.assert_not_awaited()
+    assert "must be smaller" in i.followup.send.await_args.args[0]
     i.client.get_channel.assert_not_called()
     assert options_election.proposal_message_ids == original_proposal_message_ids
     i = fake_interaction(203)
@@ -362,9 +359,8 @@ async def main():
     assert options_election.options == {"k": 2}
     assert options_election.closes_at > time.time()
     assert order[0] == "defer"
-    cleanup_events = order[1 : 1 + 2 * len(proposal_message_ids_before_success)]
-    assert cleanup_events == ["fetch", "delete"] * len(proposal_message_ids_before_success)
-    assert order[1 + 2 * len(proposal_message_ids_before_success) :] == ["fetch"]
+    # The poll message gets its Vote button before the suggestion messages go.
+    assert order[1:] == ["fetch"] + ["fetch", "delete"] * len(proposal_message_ids_before_success)
     i.response.defer.assert_awaited_once_with(ephemeral=True)
     i.response.send_message.assert_not_awaited()
     assert "Voting is open" in i.followup.send.call_args.args[0]

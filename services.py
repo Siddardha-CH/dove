@@ -231,6 +231,8 @@ def edit_election(
     if starts_at is not None:
         election.starts_at = starts_at
         election.status = "scheduled"
+    if reminder != election.reminder_minutes:
+        election.reminded_for = None
     election.reminder_minutes = reminder
     if duration_minutes is not None:
         if election.is_open:
@@ -257,6 +259,8 @@ def cancel_election(election: Election) -> None:
         raise v.BallotError("This poll is closed.")
     election.status = "cancelled"
     election.closed_at = time.time()
+    for submission in election.pending_options:
+        submission.review_status = "cancelled"
     election.pending_options = []
 
 

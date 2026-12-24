@@ -585,3 +585,17 @@ def test_member_data_holds_their_data_and_nobody_elses(tmp_path):
     assert (poll["proxies_received"], poll["created_this_poll"]) == (1, True)
     assert '"8"' not in json.dumps(data) and '"9"' not in json.dumps(data)
     assert services.member_data(store, "12")["polls"] == []
+
+
+def test_changing_a_sent_reminder_schedules_a_new_one():
+    poll = _poll(closes_at=services.time.time() + 1800, reminder_minutes=25)
+    poll.reminded_for = poll.closes_at
+    services.edit_election(poll, reminder_minutes=10)
+    assert services.reminder_is_due(poll, poll.closes_at - 300)
+
+
+def test_cancelling_a_poll_settles_its_pending_suggestions():
+    waiting = OptionSubmission(1, "Alpha", "", "7")
+    poll = _poll(status="submitting", option_submissions=[waiting], pending_options=[waiting])
+    services.cancel_election(poll)
+    assert (waiting.review_status, poll.pending_options) == ("cancelled", [])

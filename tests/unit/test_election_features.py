@@ -1282,7 +1282,7 @@ def test_start_preserves_proposal_messages_when_rule_validation_fails(tmp_path, 
     assert persisted.status == "submitting"
     assert persisted.proposal_message_ids == [701]
     assert (
-        "more point values than options" in interaction.response.send_message.await_args.args[0]
+        "more point values than options" in interaction.followup.send.await_args.args[0]
     )
 
 
@@ -2266,3 +2266,77 @@ def test_privacy_commands_export_and_erase_from_direct_messages(tmp_path, monkey
     asyncio.run(bot.ballots.callback(publish, election.id, identified=True))
     text = publish.response.send_message.await_args.args[0]
     assert "*erased*" in text and "<@100002>" in text and "erased-" not in text
+
+
+@pytest.mark.parametrize("command", ["start", "edit"])
+def test_failed_acknowledgement_leaves_the_poll_unchanged(tmp_path, monkeypatch, command):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, status="draft", title="Before")
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(99)
+    interaction.response.defer.side_effect = ConnectionError("expired")
+    options = {"title": "After"} if command == "edit" else {}
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(getattr(bot, command).callback(interaction, election.id, **options))
+
+    assert (election.status, election.title) == ("draft", "Before")
+
+
+def test_start_is_saved_before_the_suggestion_messages_are_deleted(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    election = _election(store, status="submitting", proposal_message_ids=[5])
+    monkeypatch.setattr(bot, "store", store)
+    saved = []
+
+    async def delete(*_):
+        saved.append(Store(path).get(election.id).status)
+
+    monkeypatch.setattr(bot, "_delete_proposal_messages", delete)
+    asyncio.run(bot.start.callback(_interaction(99), election.id))
+    assert saved == ["open"]
+
+
+def test_bot_messages_never_ping(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, title="@everyone", closes_at=bot.time.time() + 60)
+    monkeypatch.setattr(bot, "store", store)
+    channel = MagicMock(send=AsyncMock())
+    asyncio.run(bot._send_reminder(_interaction(1, channel).client, election))
+    none = discord.AllowedMentions.none().to_dict()
+    assert channel.send.await_args.kwargs["allowed_mentions"].to_dict() == none
+    assert bot.bot.allowed_mentions.to_dict() == none
+
+
+@pytest.mark.parametrize("menu", ["single", "approval", "grades", "ranking", "proxy", "holder"])
+def test_menus_of_a_deleted_poll_say_so(tmp_path, monkeypatch, menu):
+    store = Store(str(tmp_path / "elections.json"))
+    election = _election(store, procurations={"100": "200"})
+    monkeypatch.setattr(bot, "store", store)
+    interaction = _interaction(200)
+
+    async def run():
+        view = {
+            "single": lambda: bot.PickOneView(election),
+            "approval": lambda: bot.ApprovalView(election, None),
+            "grades": lambda: bot.GradesModal(election, None),
+            "ranking": lambda: bot.RankingModal(election, None),
+            "proxy": lambda: bot.ProxyView(election, "200"),
+            "holder": lambda: bot.ProxyBallotView(election, ["100"]),
+        }[menu]()
+        await store.delete(election)
+        if menu in ("grades", "ranking"):
+            await view.on_submit(interaction)
+        else:
+            await view.on_select(interaction)
+
+    asyncio.run(run())
+    assert interaction.response.send_message.await_args.args[0] == "Poll not found."
+
+
+def test_long_escaped_titles_fit_discord_limits(tmp_path):
+    election = _election(Store(str(tmp_path / "db")), title="*" * 150, status="closed")
+    assert len(bot.poll_embed(election).title) <= 256
+    for page in bot._result_pages(bot.results_embed(election, bot.tally(election)), 1):
+        assert len(page.title or "") <= 256
