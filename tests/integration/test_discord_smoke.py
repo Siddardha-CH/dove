@@ -144,6 +144,9 @@ async def _run_smoke(token, guild_id, database_path):
         assert {option.name for option in commands_by_name["settings"].options} == {
             command.name for command in ballot_bot.settings.commands
         }
+        assert {option.name for option in commands_by_name["privacy"].options} == {
+            command.name for command in ballot_bot.privacy.commands
+        }
 
         local_election = ballot_bot.bot.tree.get_command("election")
         assert local_election is not None

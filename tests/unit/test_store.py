@@ -1,6 +1,9 @@
 import asyncio
 import json
 import sqlite3
+from unittest.mock import MagicMock
+
+import pytest
 
 from store import Election, Store
 
@@ -156,3 +159,39 @@ def test_polls_closed_before_retries_existed_are_not_published_again(tmp_path):
     reopened = Store(path)
     assert reopened.get(election.id).status == "closed"
     assert reopened.unpublished_elections() == []
+
+
+def test_saving_one_poll_leaves_the_others_alone_but_retries_failed_ones(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    first, second = _create_election(store), _create_election(store)
+    read = []
+    metadata = store._metadata
+    monkeypatch.setattr(
+        store, "_metadata", lambda election: read.append(election.id) or metadata(election)
+    )
+    first.ballots["1"] = "Alpha"
+    first.proxy_ballots["2"] = {"3": "Beta"}
+    asyncio.run(store.save(first))
+    assert read == [first.id]
+    saved = Store(path).get(first.id)
+    assert saved.ballots == {"1": "Alpha"} and saved.proxy_ballots == {"2": {"3": "Beta"}}
+
+    second.title, second.ballots["9"] = "Changed", "Beta"
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_write_snapshot", MagicMock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            asyncio.run(store.save(second))
+    asyncio.run(store.save(first))
+    saved = Store(path).get(second.id)
+    assert (saved.title, saved.ballots) == ("Changed", {"9": "Beta"})
+
+
+def test_saving_a_deleted_poll_does_not_bring_it_back(tmp_path):
+    path = str(tmp_path / "elections.db")
+    store = Store(path)
+    election = _create_election(store)
+    asyncio.run(store.delete(election))
+    election.title = "Back"
+    asyncio.run(store.save(election))
+    assert Store(path).elections == {}

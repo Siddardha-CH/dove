@@ -59,6 +59,12 @@ def _md(text: str) -> str:
     return discord.utils.escape_markdown(text)
 
 
+def _mention(e: Election, user_id: str) -> str:
+    """Mention someone, unless they erased their data and are only known by an alias."""
+    erased = user_id.startswith(services.ERASED_PREFIX)
+    return _t(e.guild_id, "*erased*") if erased else f"<@{user_id}>"
+
+
 def _rule_label(spec: v.RuleSpec, guild_id: int | None) -> str:
     return spec.label_fr if i18n.language_for(store, guild_id) == "fr" else spec.label
 
@@ -589,7 +595,7 @@ async def _publish_results(bot: commands.Bot, e: Election, outcome: v.Outcome):
     except DISCORD_ERRORS as exc:
         log.warning("Couldn't publish results for election %s: %s", e.id, exc)
     try:
-        await store.save()
+        await store.save(e)
     except Exception:
         # The next successful save records it.
         log.exception("Couldn't save that results were published for election %s", e.id)
@@ -643,7 +649,7 @@ async def _save_ballot(
             )
             return False
         e.proxy_ballots.setdefault(user_id, {})[ballot_owner] = data
-        await store.save()
+        await store.save(e)
         schedule_refresh(interaction.client, e)
         return True
     # The voter may have given their proxy after opening this menu.
@@ -662,7 +668,7 @@ async def _save_ballot(
         e.ballots[user_id] = [*e.ballots.get(user_id, []), data]
     else:
         e.ballots[user_id] = data
-    await store.save()
+    await store.save(e)
     schedule_refresh(interaction.client, e)
     return True
 
@@ -876,7 +882,7 @@ def _not_eligible_text(e: Election) -> str:
 async def _decline_proxy(interaction: discord.Interaction, e: Election, giver_id: str) -> str:
     """Decline a proxy and tell the voter who gave it. Return the answer to show."""
     services.decline_proxy(e, str(interaction.user.id), giver_id)
-    await store.save()
+    await store.save(e)
     told = await _send_dm(
         interaction.client,
         e,
@@ -932,7 +938,7 @@ async def _change_proxy(
         return await interaction.response.send_message(
             i18n.ballot_error(err, i18n.language_for(store, e.guild_id)), ephemeral=True
         )
-    await store.save()
+    await store.save(e)
     if edit:
         await interaction.response.defer()
     else:
@@ -1595,7 +1601,7 @@ async def _apply_option_review(
         e.pending_options.remove(proposal)
         proposal.review_status = "approved" if accept else "rejected"
         proposal.reviewed_by = str(interaction.user.id)
-        await store.save()
+        await store.save(e)
     return proposal, None
 
 
@@ -1752,7 +1758,7 @@ async def close_election(bot: commands.Bot, e: Election):
         await _cancel_refresh(e)
         _ensure_ballot_order(e)
         try:
-            await store.save()
+            await store.save(e)
         except Exception:
             services.undo_close(e)
             e.ballot_order = previous_order
@@ -1786,7 +1792,7 @@ async def _retry_results(bot: commands.Bot, e: Election):
             log.warning("Giving up on publishing results for election %s", e.id)
             e.pending_results_page = None
             _publish_retry_at.pop(e.id, None)
-            await store.save()
+            await store.save(e)
             return
         await _announce_results(bot, e)
 
@@ -1875,6 +1881,18 @@ class BallotBot(commands.Bot):
     async def on_ready(self):
         log.info("Logged in as %s (%d active elections)", self.user, len(store.open_elections()))
 
+        # Servers may have removed or invited the bot while it was off.
+        services.note_present_guilds(store, {guild.id for guild in self.guilds}, time.time())
+        await store.save()
+
+    async def on_guild_join(self, guild: discord.Guild):
+        services.note_guild(store, guild.id, None)
+        await store.save()
+
+    async def on_guild_remove(self, guild: discord.Guild):
+        services.note_guild(store, guild.id, time.time())
+        await store.save()
+
     @tasks.loop(seconds=20)
     async def auto_close(self):
         now = time.time()
@@ -1884,7 +1902,7 @@ class BallotBot(commands.Bot):
                     # Locked so that shutdown waits for it, like a closure.
                     async with _close_locks.setdefault(e.id, asyncio.Lock()):
                         services.start_election(e, now=now)
-                        await store.save()
+                        await store.save(e)
                         _schedule_proxy_notices(self, e)
                         await _refresh_poll_message(self, e)
                 except Exception:
@@ -1904,6 +1922,13 @@ class BallotBot(commands.Bot):
                 await _retry_results(self, e)
             except Exception:
                 log.exception("publishing results failed for %s", e.id)
+        try:
+            expired = services.expired_elections(store, now)
+            if expired:
+                await _delete_elections(*expired)
+                log.info("Deleted %d polls past their retention period", len(expired))
+        except Exception:
+            log.exception("deleting expired polls failed")
 
     @auto_close.before_loop
     async def _wait(self):
@@ -1996,7 +2021,7 @@ async def create(
     await interaction.response.send_message(embed=poll_embed(e), view=poll_view(e))
     msg = await interaction.original_response()
     e.message_id = msg.id
-    await store.save()
+    await store.save(e)
     # Creating a poll answers a command, which needs no permission. Updating it does.
     needed = {
         "view_channel": "View Channel",
@@ -2085,7 +2110,7 @@ async def _suggest(interaction: discord.Interaction, e: Election, option: str, d
         return await interaction.followup.send(
             i18n.ballot_error(err, i18n.language_for(store, e.guild_id)), ephemeral=True
         )
-    await store.save()
+    await store.save(e)
     # Post anonymized submission embed to the channel
     # Build the embed with anonymized submitter
     em = discord.Embed(
@@ -2129,7 +2154,7 @@ async def _suggest(interaction: discord.Interaction, e: Election, option: str, d
     proposal.message_id = message.id
     # Track this message ID so we can wipe it on start
     e.proposal_message_ids.append(message.id)
-    await store.save()
+    await store.save(e)
 
     await interaction.followup.send(
         _t(
@@ -2209,7 +2234,7 @@ async def review_options(interaction: discord.Interaction, election_id: int):
         )
     lines = []
     for item in e.pending_options:
-        submitter = f"<@{item.user_id}>" if is_poller else _t(e.guild_id, "A member")
+        submitter = _mention(e, item.user_id) if is_poller else _t(e.guild_id, "A member")
         status = item.review_status or "pending"
         status_text = {
             "approved": _t(e.guild_id, "Approved"),
@@ -2328,7 +2353,7 @@ async def option_recap(interaction: discord.Interaction, election_id: int):
     )
     lines = []
     for submission in e.option_submissions:
-        submitter = f"<@{submission.user_id}>" if is_poller else _t(e.guild_id, "A member")
+        submitter = _mention(e, submission.user_id) if is_poller else _t(e.guild_id, "A member")
         status = submission.review_status or "pending"
         status_text = {
             "approved": _t(e.guild_id, "Approved"),
@@ -2431,7 +2456,7 @@ async def describe_option(
         )
     option = e.candidates[option_number - 1]
     e.option_descriptions[option] = description.strip()
-    await store.save()
+    await store.save(e)
     schedule_refresh(interaction.client, e)
     await interaction.response.send_message(
         _t(e.guild_id, "Description of **{option}** saved.", option=_md(option)), ephemeral=True
@@ -2489,7 +2514,7 @@ async def start(interaction: discord.Interaction, election_id: int):
             )
         async with _close_locks.setdefault(e.id, asyncio.Lock()):  # shutdown waits for it
             await interaction.response.defer(ephemeral=True)
-            await store.save()
+            await store.save(e)
             _schedule_proxy_notices(interaction.client, e)
             await _refresh_poll_message(interaction.client, e)
         return await interaction.followup.send(
@@ -2518,7 +2543,7 @@ async def start(interaction: discord.Interaction, election_id: int):
     async with _close_locks.setdefault(e.id, asyncio.Lock()):  # shutdown waits for it
         await interaction.response.defer(ephemeral=True)
         await _delete_proposal_messages(interaction.client, e)
-        await store.save()
+        await store.save(e)
         _schedule_proxy_notices(interaction.client, e)
         await _refresh_poll_message(interaction.client, e)
     await interaction.followup.send(_t(e.guild_id, "Voting is open."), ephemeral=True)
@@ -2661,7 +2686,7 @@ async def edit(
             i18n.ballot_error(err, i18n.language_for(store, e.guild_id)), ephemeral=True
         )
     await interaction.response.defer(ephemeral=True)
-    await store.save()
+    await store.save(e)
     await _refresh_poll_message(interaction.client, e)
     await interaction.followup.send(_t(e.guild_id, "Poll updated."), ephemeral=True)
 
@@ -2669,7 +2694,7 @@ async def edit(
 async def _send_reminder(bot: commands.Bot, e: Election):
     # Recorded first: after a failure, no reminder is better than one every 20 seconds.
     e.reminded_for = e.closes_at
-    await store.save()
+    await store.save(e)
     try:
         channel = bot.get_channel(e.channel_id) or await bot.fetch_channel(e.channel_id)
         await channel.send(
@@ -2716,10 +2741,10 @@ async def _delete_proposal_messages(bot: commands.Bot, e: Election):
 async def cancel_election(bot: commands.Bot, e: Election):
     async with _close_locks.setdefault(e.id, asyncio.Lock()):
         services.cancel_election(e)
-        await store.save()
+        await store.save(e)
         await _refresh_poll_message(bot, e)
         await _delete_proposal_messages(bot, e)
-        await store.save()
+        await store.save(e)
 
 
 @election.command(name="cancel", description="Cancel a poll for good / Annuler un sondage")
@@ -2921,7 +2946,7 @@ async def decline_proxy(
     try:
         if undo:
             services.accept_proxy_again(e, str(interaction.user.id), str(member.id))
-            await store.save()
+            await store.save(e)
             text = _t(
                 e.guild_id,
                 "{giver} can give you their proxy again in this poll.",
@@ -2961,8 +2986,8 @@ async def proxies(interaction: discord.Interaction, election_id: int):
         return
     lines = []
     for giver_id, target_id in e.procurations.items():
-        giver_label = f"<@{giver_id}>"
-        target_label = f"<@{target_id}>"
+        giver_label = _mention(e, giver_id)
+        target_label = _mention(e, target_id)
         lines.append(f"{giver_label} → {target_label}")
     header = _t(e.guild_id, "Proxies in poll #{id}:", id=e.id)
     await _send_lines(interaction, [header, *lines])
@@ -3156,12 +3181,12 @@ async def ballots(interaction: discord.Interaction, election_id: int, identified
 
     header = _t(e.guild_id, "Ballots of poll #{id}", id=e.id)
     order = _ensure_ballot_order(e)
-    await store.save()
+    await store.save(e)
     lines = []
     by_key = dict(zip(_effective_ballot_order_keys(ballots), ballots))
     for i, key in enumerate(order, 1):
         user_id, data = by_key[key]
-        identity = f"<@{user_id}>: " if identified else ""
+        identity = f"{_mention(e, user_id)}: " if identified else ""
         lines.append(
             f"**{_t(e.guild_id, 'Ballot {number}', number=i)}**: "
             f"{identity}{describe_ballot(e, data)}"
@@ -3239,7 +3264,7 @@ async def export(interaction: discord.Interaction, election_id: int, identified:
         return await interaction.response.send_message(refusal, ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     data = await asyncio.to_thread(export_data, e, identified=identified)
-    await store.save()  # exporting may have drawn the ballot order
+    await store.save(e)  # exporting may have drawn the ballot order
     content = json.dumps(data, ensure_ascii=False, indent=2).encode()
     await interaction.followup.send(
         file=discord.File(io.BytesIO(content), f"dove-poll-{e.id}.json"), ephemeral=True
@@ -3326,6 +3351,82 @@ async def set_proxies(
     )
 
 
+@settings.command(
+    name="retention", description="Delete finished polls after a time / Supprimer les sondages terminés"
+)
+@app_commands.describe(
+    days="Days to keep a poll once it ends; 0 to keep it / Jours de conservation ; 0 pour garder",
+)
+async def set_retention(
+    interaction: discord.Interaction, days: app_commands.Range[int, 0, 3650]
+):
+    guild_id = interaction.guild_id
+    if not interaction.permissions.manage_guild:
+        return await interaction.response.send_message(
+            _t(guild_id, "Only someone with **Manage Server** can change this setting."),
+            ephemeral=True,
+        )
+
+    async def action(click: discord.Interaction) -> str:
+        await services.set_retention(store, guild_id, days)
+        return _t(guild_id, "Polls are now deleted {days} days after they end.", days=days)
+
+    if not days:
+        await services.set_retention(store, guild_id, 0)
+        return await interaction.response.send_message(
+            _t(guild_id, "Finished polls are now kept."), ephemeral=True
+        )
+    await interaction.response.send_message(
+        _t(
+            guild_id,
+            "Delete polls and their ballots {days} days after they end? Older polls are deleted "
+            "right away: {count}. This can't be undone.",
+            days=days,
+            count=len(services.expired_elections(store, time.time(), {guild_id: days})),
+        ),
+        view=ConfirmView(guild_id, _t(guild_id, "Delete old polls"), action),
+        ephemeral=True,
+    )
+
+
+privacy = app_commands.Group(
+    name="privacy", description="See or erase what DOVE knows about you / Vos données dans DOVE"
+)
+
+
+@privacy.command(name="export", description="Get your data as a file / Exporter vos données")
+async def privacy_export(interaction: discord.Interaction):
+    data = services.member_data(store, str(interaction.user.id))
+    content = json.dumps(data, ensure_ascii=False, indent=2).encode()
+    await interaction.response.send_message(
+        file=discord.File(io.BytesIO(content), "dove-my-data.json"), ephemeral=True
+    )
+
+
+@privacy.command(name="erase", description="Erase your data from finished polls / Effacer vos données")
+async def privacy_erase(interaction: discord.Interaction):
+    guild_id = interaction.guild_id
+
+    async def action(click: discord.Interaction) -> str:
+        changed = services.erase_member(store, str(click.user.id))
+        if changed:
+            await store.save(*changed)
+        return _t(guild_id, "Your data was erased from {count} finished polls.", count=len(changed))
+
+    await interaction.response.send_message(
+        _t(
+            guild_id,
+            "Erase your identity from every finished poll, on all servers? Your ballots stay "
+            "without your name, so results don't change, and you lose control of the polls you "
+            "created. Polls that aren't finished and messages already posted are not affected. "
+            "This can't be undone.",
+        ),
+        view=ConfirmView(guild_id, _t(guild_id, "Erase my data"), action),
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(privacy)
 bot.tree.add_command(settings)
 bot.tree.add_command(election)
 

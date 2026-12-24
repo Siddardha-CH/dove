@@ -267,6 +267,14 @@ _FR = {
     "Once voting is open, only the closing time and reminder can change.": "Une fois le vote ouvert, seuls l'heure de clôture et le rappel peuvent changer.",
     "Poll updated.": "Sondage modifié.",
     "Voting in **{title}** closes {time}.": "Le vote pour **{title}** se termine {time}.",
+    "*erased*": "*effacé*",
+    "Polls are now deleted {days} days after they end.": "Les sondages sont maintenant supprimés {days} jours après leur fin.",
+    "Finished polls are now kept.": "Les sondages terminés sont maintenant conservés.",
+    "Delete polls and their ballots {days} days after they end? Older polls are deleted right away: {count}. This can't be undone.": "Supprimer les sondages et leurs bulletins {days} jours après leur fin ? Les sondages plus anciens sont supprimés tout de suite : {count}. C'est irréversible.",
+    "Delete old polls": "Supprimer les anciens sondages",
+    "Erase my data": "Effacer mes données",
+    "Your data was erased from {count} finished polls.": "Vos données ont été effacées de {count} sondages terminés.",
+    "Erase your identity from every finished poll, on all servers? Your ballots stay without your name, so results don't change, and you lose control of the polls you created. Polls that aren't finished and messages already posted are not affected. This can't be undone.": "Effacer votre identité de tous les sondages terminés, sur tous les serveurs ? Vos bulletins restent, sans votre nom, pour ne pas changer les résultats, et vous ne pourrez plus gérer les sondages que vous avez créés. Les sondages non terminés et les messages déjà publiés ne sont pas concernés. C'est irréversible.",
 }
 
 

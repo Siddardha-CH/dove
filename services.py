@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from datetime import datetime
@@ -418,3 +419,165 @@ def accept_proxy_again(election: Election, holder_id: str, giver_id: str) -> Non
     if giver_id not in election.proxy_declines.get(holder_id, []):
         raise v.BallotError("You haven't declined this person's proxy in this poll.")
     election.proxy_declines[holder_id].remove(giver_id)
+
+
+# ---- retention and personal data --------------------------------------------
+FINISHED = ("closed", "cancelled")
+REMOVED_GUILD_DAYS = 30
+ERASED_PREFIX = "erased-"
+
+
+async def set_retention(election_store: Store, guild_id: int, days: int) -> None:
+    settings = election_store.guild_settings.setdefault(str(guild_id), {})
+    if not settings.get("retention_days"):
+        settings["retention_set_at"] = time.time()
+    await election_store.set_guild_setting(guild_id, "retention_days", days)
+
+
+def expired_elections(
+    election_store: Store, now: float, retention: dict[int, int] | None = None
+) -> list[Election]:
+    """Return the polls to delete: those kept long enough, and those of servers left long ago.
+
+    `retention` tells how many days other settings would keep polls, instead of the saved ones.
+    """
+    expired = []
+    for election in election_store.elections.values():
+        guild_id = election.guild_id
+        left_at = election_store.guild_setting(guild_id, "left_at")
+        if retention is None and left_at and now - left_at > REMOVED_GUILD_DAYS * 86400:
+            expired.append(election)
+            continue
+        if retention is None:
+            days = election_store.guild_setting(guild_id, "retention_days", 0)
+        else:
+            days = retention.get(guild_id, 0)
+        if not days or election.status not in FINISHED:
+            continue
+        # Polls closed by older versions have no closing time: count from when this was set.
+        ended_at = election.closed_at or election_store.guild_setting(
+            guild_id, "retention_set_at", now
+        )
+        if now - ended_at > days * 86400 and election.pending_results_page is None:
+            expired.append(election)
+    return expired
+
+
+def note_guild(election_store: Store, guild_id: int, left_at: float | None) -> None:
+    """Record when a server removed the bot, or that it is there."""
+    settings = election_store.guild_settings.get(str(guild_id), {})
+    if left_at is None:
+        settings.pop("left_at", None)
+    elif "left_at" not in settings:
+        election_store.guild_settings.setdefault(str(guild_id), settings)["left_at"] = left_at
+
+
+def note_present_guilds(election_store: Store, present: set[int], now: float) -> None:
+    known = {election.guild_id for election in election_store.elections.values()}
+    for guild_id in known | {int(guild_id) for guild_id in election_store.guild_settings}:
+        note_guild(election_store, guild_id, None if guild_id in present else now)
+
+
+def member_data(election_store: Store, user_id: str) -> dict:
+    """Return everything stored about someone, without revealing who else is involved."""
+    polls = []
+    for election in election_store.elections.values():
+        data = {
+            "ballot": election.ballots.get(user_id),
+            "gave_a_proxy": user_id in election.procurations or None,
+            "ballot_cast_by_proxy": election.proxy_ballots.get(
+                election.procurations.get(user_id), {}
+            ).get(user_id),
+            "proxies_received": list(election.procurations.values()).count(user_id) or None,
+            "proxies_declined": len(election.proxy_declines.get(user_id, [])) or None,
+            "proxy_revocations": election.proxy_revocations.get(user_id),
+            "suggestions": [
+                {
+                    "option": item.name,
+                    "description": item.description,
+                    "status": item.review_status or "pending",
+                }
+                for item in election.option_submissions
+                if item.user_id == user_id
+            ]
+            or None,
+            "suggestions_reviewed": sum(
+                item.reviewed_by == user_id for item in election.option_submissions
+            )
+            or None,
+            "created_this_poll": str(election.creator_id) == user_id or None,
+        }
+        data = {key: value for key, value in data.items() if value is not None}
+        if data:
+            polls.append(
+                {
+                    "server_id": str(election.guild_id),
+                    "poll": election.id,
+                    "title": election.title,
+                    "status": election.status,
+                    **data,
+                }
+            )
+    return {"user_id": user_id, "polls": polls}
+
+
+def erase_member(election_store: Store, user_id: str) -> list[Election]:
+    """Replace someone's ID with a random alias in finished polls. Return the polls changed.
+
+    Their ballots and proxies still count, so that results stay the same.
+    """
+    changed = []
+    for election in election_store.elections.values():
+        if election.status in FINISHED and _erase_from(election, user_id):
+            changed.append(election)
+    return changed
+
+
+def _erase_from(election: Election, user_id: str) -> bool:
+    alias = ERASED_PREFIX + secrets.token_hex(8)
+
+    def renamed(value):
+        return alias if value == user_id else value
+
+    def order_key(key: str) -> str:
+        if key.startswith("["):  # one of several ballots of the same person
+            kind, voter, occurrence = json.loads(key)
+            return json.dumps([kind, renamed(voter), occurrence])
+        return renamed(key)
+
+    replacements = {
+        "ballots": {renamed(voter): ballot for voter, ballot in election.ballots.items()},
+        "ballot_order": election.ballot_order and [order_key(k) for k in election.ballot_order],
+        "procurations": {
+            renamed(giver): renamed(holder) for giver, holder in election.procurations.items()
+        },
+        "proxy_ballots": {
+            renamed(holder): {renamed(giver): ballot for giver, ballot in cast.items()}
+            for holder, cast in election.proxy_ballots.items()
+        },
+        "proxy_revocations": {
+            renamed(giver): count for giver, count in election.proxy_revocations.items()
+        },
+        "proxy_declines": {
+            renamed(holder): [renamed(giver) for giver in givers]
+            for holder, givers in election.proxy_declines.items()
+        },
+        "option_submitters": {
+            name: author for name, author in election.option_submitters.items() if author != user_id
+        },
+        "candidate_users": {
+            name: author for name, author in election.candidate_users.items() if author != user_id
+        },
+        "creator_id": 0 if str(election.creator_id) == user_id else election.creator_id,
+    }
+    changed = False
+    for name, value in replacements.items():
+        if getattr(election, name) != value:
+            setattr(election, name, value)
+            changed = True
+    for item in election.option_submissions:
+        if user_id in (item.user_id, item.reviewed_by):
+            item.user_id = renamed(item.user_id)
+            item.reviewed_by = None if item.reviewed_by == user_id else item.reviewed_by
+            changed = True
+    return changed

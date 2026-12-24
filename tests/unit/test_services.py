@@ -1,11 +1,12 @@
 import asyncio
+import json
 
 import pytest
 
 import i18n
 import services
 import voting
-from store import Election, Store
+from store import Election, OptionSubmission, Store
 
 
 def create(store, **kwargs):
@@ -480,3 +481,107 @@ def test_reminder_is_due_once_per_closing_time():
     assert not services.reminder_is_due(poll, 5500)
     poll.closes_at = 9000.0
     assert services.reminder_is_due(poll, 8500)
+
+
+DAY = 86400
+
+
+def test_polls_expire_only_once_finished_and_past_the_retention_period(tmp_path, monkeypatch):
+    now = 1_000_000_000.0
+    monkeypatch.setattr(services.time, "time", lambda: now)
+    store = Store(str(tmp_path / "db"))
+    store.elections = {
+        poll.id: poll
+        for poll in (
+            _poll(id=1, status="closed", closed_at=now - 11 * DAY),
+            _poll(id=2, status="closed", closed_at=now - 9 * DAY),
+            _poll(id=3, status="cancelled", closed_at=now - 11 * DAY),
+            _poll(id=4, status="open", created_at=now - 99 * DAY),
+            _poll(id=5, status="closed", closed_at=now - 11 * DAY, pending_results_page=0),
+            _poll(id=6, status="closed", created_at=now - 99 * DAY),  # closed by an old version
+            _poll(id=7, status="closed", closed_at=now - 99 * DAY, guild_id=2),
+        )
+    }
+
+    def expired(at=now):
+        return [poll.id for poll in services.expired_elections(store, at)]
+
+    assert expired() == []
+    asyncio.run(services.set_retention(store, 1, 10))
+    assert expired() == [1, 3]
+    assert expired(now + 10.5 * DAY) == [1, 2, 3, 6]
+    asyncio.run(services.set_retention(store, 1, 0))
+    assert expired(now + 999 * DAY) == []
+
+
+def test_polls_of_a_server_that_removed_the_bot_expire_after_a_grace_period(tmp_path):
+    store = Store(str(tmp_path / "db"))
+    store.elections = {1: _poll(id=1, guild_id=1), 2: _poll(id=2, guild_id=2)}
+    services.note_present_guilds(store, {1}, 1000.0)
+    services.note_guild(store, 2, 5000.0)  # keeps the first date
+
+    assert services.expired_elections(store, 1000 + 30 * DAY) == []
+    late = 1001 + 30 * DAY
+    assert [poll.id for poll in services.expired_elections(store, late)] == [2]
+    services.note_present_guilds(store, {1, 2}, late)
+    assert services.expired_elections(store, late) == []
+
+
+def _poll_involving(user_id, **kwargs):
+    return _poll(
+        creator_id=int(user_id),
+        ballots={user_id: ["Alpha", "Beta"], "8": ["Beta"]},
+        ballot_order=["8", f'["effective-ballot", "{user_id}", 1]',
+                      f'["effective-ballot", "{user_id}", 0]', "9"],
+        dummy=True,
+        procurations={"9": user_id},
+        proxy_ballots={user_id: {"9": ["Alpha"]}},
+        proxy_revocations={user_id: 1},
+        proxy_declines={user_id: ["8"], "8": [user_id]},
+        option_submitters={"Alpha": user_id, "Beta": "8"},
+        option_submissions=[
+            OptionSubmission(1, "Alpha", "", user_id, "8", "approved"),
+            OptionSubmission(2, "Beta", "", "8", user_id, "approved"),
+        ],
+        **kwargs,
+    )
+
+
+def test_erasing_a_member_keeps_the_result_but_not_their_identity(tmp_path):
+    path = str(tmp_path / "db")
+    store = Store(path)
+    finished = _poll_involving("7777", id=1, status="closed")
+    running = _poll_involving("7777", id=2, status="open")
+    store.elections = {1: finished, 2: running}
+    asyncio.run(store.save())
+
+    changed = services.erase_member(store, "7777")
+    asyncio.run(store.save(*changed))
+
+    assert [poll.id for poll in changed] == [1]
+    assert services.erase_member(store, "7777") == []
+    saved = Store(path).get(1)
+    assert "7777" not in repr(saved)
+    assert "7777" in repr(Store(path).get(2))
+    (alias,) = saved.proxy_ballots
+    assert saved.ballots == {alias: ["Alpha", "Beta"], "8": ["Beta"]}
+    assert saved.procurations == {"9": alias}
+    assert saved.ballot_order == [
+        "8", f'["effective-ballot", "{alias}", 1]', f'["effective-ballot", "{alias}", 0]', "9",
+    ]
+
+
+def test_member_data_holds_their_data_and_nobody_elses(tmp_path):
+    store = Store(str(tmp_path / "db"))
+    store.elections = {1: _poll_involving("7777", id=1), 2: _poll(id=2, ballots={"8": "Beta"})}
+
+    data = services.member_data(store, "7777")
+
+    (poll,) = data["polls"]
+    assert poll["ballot"] == ["Alpha", "Beta"]
+    assert poll["suggestions"] == [
+        {"option": "Alpha", "description": "", "status": "approved"}
+    ]
+    assert (poll["proxies_received"], poll["created_this_poll"]) == (1, True)
+    assert '"8"' not in json.dumps(data) and '"9"' not in json.dumps(data)
+    assert services.member_data(store, "12")["polls"] == []

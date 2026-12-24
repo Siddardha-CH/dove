@@ -905,7 +905,7 @@ def test_concurrent_suggestions_keep_their_own_ids_and_review_actions(tmp_path, 
         both_saves_started = asyncio.Event()
         allow_saves = asyncio.Event()
 
-        async def blocked_save():
+        async def blocked_save(*_):
             nonlocal saves_started
             saves_started += 1
             if saves_started == 2:
@@ -1626,9 +1626,9 @@ def test_option_actions_acknowledge_before_saving(tmp_path, monkeypatch, action)
         await _suggest_option(store, election, channel, "First idea")
         save = store.save
 
-        async def recorded_save():
+        async def recorded_save(*elections):
             events.append("save")
-            await save()
+            await save(*elections)
 
         monkeypatch.setattr(store, "save", recorded_save)
         if action == "suggest":
@@ -2044,7 +2044,7 @@ def test_commands_fit_discord_limits():
             + sum(size(child) for key in ("options", "choices") for child in node.get(key) or [])
         )
 
-    for group in (bot.election, bot.settings):
+    for group in (bot.election, bot.settings, bot.privacy):
         payload = group.to_dict(bot.bot.tree)
         assert len(payload["options"]) <= 25
         assert size(payload) <= 8000
@@ -2214,3 +2214,55 @@ def test_export_allows_a_recount_and_follows_the_publication_rules(
         data["poll"]["settings"], seed=data["poll"]["tie_break_seed"],
     )
     assert recount.winners == data["results"]["winners"] == bot.tally(election).winners
+
+
+def test_retention_asks_first_then_deletes_expired_polls(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    old = _election(store, status="closed", closed_at=bot.time.time() - 11 * 86400)
+    recent = _election(store, status="closed", closed_at=bot.time.time())
+    monkeypatch.setattr(bot, "store", store)
+    client = _interaction(1).client
+
+    member = _interaction(300)
+    asyncio.run(bot.set_retention.callback(member, 10))
+    assert "Manage Server" in member.response.send_message.await_args.args[0]
+    manager = _interaction(99, manage_guild=True)
+    asyncio.run(bot.set_retention.callback(manager, 10))
+    reply = manager.response.send_message.await_args
+    assert "right away: 1." in reply.args[0]
+    asyncio.run(bot.BallotBot.auto_close.coro(client))
+    assert old.id in store.elections
+
+    asyncio.run(reply.kwargs["view"].children[0].callback(_interaction(99, manage_guild=True)))
+    asyncio.run(bot.BallotBot.auto_close.coro(client))
+    assert list(Store(path).elections) == [recent.id]
+
+
+def test_privacy_commands_export_and_erase_from_direct_messages(tmp_path, monkeypatch):
+    path = str(tmp_path / "elections.json")
+    store = Store(path)
+    election = _election(store, status="closed", public_ballots=True)
+    election.ballots = {"100001": "Alpha", "100002": "Beta"}
+    asyncio.run(store.save())
+    monkeypatch.setattr(bot, "store", store)
+
+    interaction = _interaction(100001)
+    interaction.guild_id = None
+    asyncio.run(bot.privacy_export.callback(interaction))
+    reply = interaction.response.send_message.await_args.kwargs
+    assert reply["ephemeral"] is True
+    content = reply["file"].fp.read().decode()
+    assert '"ballot": "Alpha"' in content and "100002" not in content
+
+    before = bot.tally(election).winners
+    asyncio.run(bot.privacy_erase.callback(interaction))
+    view = interaction.response.send_message.await_args.kwargs["view"]
+    asyncio.run(view.children[0].callback(_interaction(100001)))
+    saved = Store(path).get(election.id)
+    assert "100001" not in saved.ballots and len(saved.ballots) == 2
+    assert bot.tally(saved).winners == before
+    publish = _interaction(99)
+    asyncio.run(bot.ballots.callback(publish, election.id, identified=True))
+    text = publish.response.send_message.await_args.args[0]
+    assert "*erased*" in text and "<@100002>" in text and "erased-" not in text

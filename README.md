@@ -26,6 +26,8 @@
 - `/election list`, `/election rules`, and `/election learn` list polls or explain voting methods. Commands only find polls whose channel you can see.
 - `/settings language` changes the language of DOVE messages for the server. It requires **Manage Server**.
 - `/settings proxies` shows or changes the server's two proxy limits: `max_received`, how many proxies one person can hold in a poll, and `max_revocations`, how many times a voter can revoke in a poll before they can no longer give a proxy. Both default to 1. A lower limit does not remove proxies already given, and a proxy can always be revoked. It requires **Manage Server**.
+- `/settings retention` deletes finished polls and their ballots after a number of days. Without it, they are kept. It requires **Manage Server**.
+- `/privacy export` sends you the data DOVE keeps about you, and `/privacy erase` removes your identity from finished polls without changing their results.
 
 For rankings, use `>` to order options and `=` or `~` to mark ties. Unlisted options rank below those listed. Some methods require a complete, strict ranking. Grade-based methods require a grade for every option.
 
@@ -154,6 +156,8 @@ DOVE is distributed under the [GNU General Public License v3.0](LICENSE). The wh
 - `/election list`, `/election rules` et `/election learn` permettent de consulter les sondages ou d'expliquer les méthodes de vote. Les commandes ne trouvent que les sondages dont vous pouvez voir le salon.
 - `/settings language` change la langue des messages de DOVE sur le serveur. La permission **Gérer le serveur** est requise.
 - `/settings proxies` affiche ou modifie les deux limites du serveur : `max_received`, le nombre de procurations qu'une personne peut détenir par sondage, et `max_revocations`, le nombre de révocations par sondage après lequel un votant ne peut plus donner de procuration. Les deux valent 1 par défaut. Baisser une limite ne retire pas les procurations déjà données, et une procuration peut toujours être révoquée. La permission **Gérer le serveur** est requise.
+- `/settings retention` supprime les sondages terminés, avec leurs bulletins, après un nombre de jours. Sans ce réglage, ils sont conservés. La permission **Gérer le serveur** est requise.
+- `/privacy export` vous envoie les données que DOVE conserve sur vous, et `/privacy erase` retire votre identité des sondages terminés sans changer leurs résultats.
 
 Pour classer les options, utilisez `>` ; `=` ou `~` indique une égalité. Les options omises sont classées après celles indiquées. Certaines méthodes exigent un classement complet et strict. Les méthodes par notes exigent une note pour chaque option.
 
